@@ -38,7 +38,17 @@ public class UnlockEntry implements IXposedHookLoadPackage {
     private static final String C_AUTHUI   = "com.toolbox.assistant.xposed.WalkingAuthUi";
     private static final String C_MODCALL  = "com.toolbox.assistant.ui.module.ModulesCall";
 
-    private static void log(String s) { XposedBridge.log("[" + TAG + "] " + s); }
+    private static final String LOG_FILE = "/sdcard/ToolboxUnlock.log";
+
+    private static void log(String s) {
+        XposedBridge.log("[" + TAG + "] " + s);
+        try {
+            java.io.FileOutputStream f = new java.io.FileOutputStream(LOG_FILE, true);
+            try {
+                f.write((android.os.Process.myPid() + " " + s + "\n").getBytes("UTF-8"));
+            } finally { f.close(); }
+        } catch (Throwable ignored) {}
+    }
 
     @Override
     public void handleLoadPackage(XC_LoadPackage.LoadPackageParam lpparam) throws Throwable {
@@ -74,15 +84,25 @@ public class UnlockEntry implements IXposedHookLoadPackage {
         hookSetEnabled(cl, C_MODCALL, "setModuleEnabled");
         hookSetEnabled(cl, C_MODCALL, "setModuleEnabledState");
 
-        // 6) 迟到加载兜底
-        try {
-            XposedHelpers.findAndHookMethod(Application.class, "onCreate", new XC_MethodHook() {
-                @Override protected void afterHookedMethod(MethodHookParam p) {
-                    hookNoop(cl, C_AUTHUI, "show");
-                    hookBool(cl, C_BRIDGE, "canEnableModules");
+        // 6) 类延迟加载：轮询 20 秒，类一出现就挂 hook
+        new Thread(new Runnable() {
+            @Override public void run() {
+                for (int i = 0; i < 100; i++) {
+                    try {
+                        Class<?> ui = XposedHelpers.findClassIfExists(C_AUTHUI, cl);
+                        if (ui != null) {
+                            hookNoop(cl, C_AUTHUI, "show");
+                            hookBool(cl, C_AUTHUI, "isFirstLoginAnnouncementPending");
+                            hookNoop(cl, C_AUTHUI + "$AuthWindowController", "show");
+                            log("polled hook on WalkingAuthUi (try " + i + ")");
+                            return;
+                        }
+                        Thread.sleep(200);
+                    } catch (Throwable t) { break; }
                 }
-            });
-        } catch (Throwable ignored) {}
+                log("poll gave up, WalkingAuthUi never loaded");
+            }
+        }, "ToolboxUnlock-poll").start();
     }
 
     private void hookBool(ClassLoader cl, String cn, String mn) {
