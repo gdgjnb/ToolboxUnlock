@@ -1,38 +1,19 @@
 name: build
-on:
-  push:
-  workflow_dispatch:
-
+on: [push, workflow_dispatch]
 jobs:
   apk:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-
-      - name: 拼回工程目录
-        run: |
-          set -e
-          mkdir -p app/src/main/java/com/tb/unlock app/src/main/res/values app/src/main/assets
-          cp w_build.gradle build.gradle
-          cp w_settings.gradle settings.gradle
-          cp w_gradle.properties gradle.properties
-          cp w_app_build.gradle app/build.gradle
-          cp w_AndroidManifest.xml app/src/main/AndroidManifest.xml
-          cp w_arrays.xml app/src/main/res/values/arrays.xml
-          cp w_xposed_init app/src/main/assets/xposed_init
-          cp w_UnlockEntry.java app/src/main/java/com/tb/unlock/UnlockEntry.java
-
+      - run: mkdir -p app/src/main/java/com/tb/unlock app/src/main/res/values app/src/main/assets && cp w_build.gradle build.gradle && cp w_settings.gradle settings.gradle && cp w_gradle.properties gradle.properties && cp w_app_build.gradle app/build.gradle && cp w_AndroidManifest.xml app/src/main/AndroidManifest.xml && cp w_arrays.xml app/src/main/res/values/arrays.xml && cp w_xposed_init app/src/main/assets/xposed_init && cp w_UnlockEntry.java app/src/main/java/com/tb/unlock/UnlockEntry.java
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '17'
-      - uses: android-actions/setup-android@v3
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.7'
-
       - run: gradle :app:assembleDebug --no-daemon
-
       - uses: actions/upload-artifact@v4
         with:
           name: ToolboxUnlock-apk
