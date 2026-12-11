@@ -36,7 +36,16 @@ public class UnlockEntry implements IXposedHookLoadPackage {
             "com.toolbox.assistant.nativebridge.DirectNativeModuleGateway",
             "com.toolbox.assistant.nativebridge.NativeModuleBridge",
             "com.toolbox.assistant.xposed.WalkingAuthUi",
-            "com.toolbox.assistant.ui.module.ModulesCall"
+            "com.toolbox.assistant.ui.module.ModulesCall",
+            "com.toolbox.assistant.xposed.WalkingAuthUi$AuthWindowController",
+            "com.toolbox.assistant.auth.WalkingAuthViewModel"
+    };
+
+    private static final String[] EXTRA = new String[]{
+            "com.toolbox.assistant.xposed.WalkingAuthUi$AuthWindowController",
+            "com.toolbox.assistant.xposed.WalkingAuthUi$AuthWindow",
+            "com.toolbox.assistant.xposed.InProcessOverlayController",
+            "com.toolbox.assistant.auth.WalkingAuthViewModel"
     };
 
     private static final Set<String> DONE = new HashSet<String>();
@@ -102,6 +111,22 @@ public class UnlockEntry implements IXposedHookLoadPackage {
         try {
             Class<?> wmi = Class.forName("android.view.WindowManagerImpl");
             XposedBridge.hookAllMethods(wmi, "addView", new XC_MethodHook() {
+                @Override
+                protected void beforeHookedMethod(MethodHookParam p) {
+                    // 物理拦截：调用栈里出现 WalkingAuthUi 就不加这个窗口
+                    try {
+                        StackTraceElement[] st = new Throwable().getStackTrace();
+                        for (int i = 0; i < st.length; i++) {
+                            String cn = st[i].getClassName();
+                            if (cn != null && cn.indexOf("WalkingAuthUi") >= 0) {
+                                log("blocked addView from " + cn);
+                                p.setResult(null);
+                                return;
+                            }
+                        }
+                    } catch (Throwable ignored) {}
+                }
+
                 @Override
                 protected void afterHookedMethod(MethodHookParam p) {
                     if (p.args != null && p.args.length > 0) {
@@ -180,6 +205,15 @@ public class UnlockEntry implements IXposedHookLoadPackage {
     }
 
     private static void tryAll(ClassLoader l) {
+        for (int i = 0; i < EXTRA.length; i++) {
+            String cn = EXTRA[i];
+            if (DONE.contains(cn)) continue;
+            try {
+                Class<?> c = Class.forName(cn, false, l);
+                if (c != null) onClass(c);
+            } catch (Throwable ignored) {
+            }
+        }
         for (int i = 0; i < WATCH.length; i++) {
             String cn = WATCH[i];
             if (DONE.contains(cn)) continue;
@@ -212,8 +246,9 @@ public class UnlockEntry implements IXposedHookLoadPackage {
             } else if (n.equals("com.toolbox.assistant.ui.module.ModulesCall")) {
                 hookEnable(c, "setModuleEnabled");
                 hookEnable(c, "setModuleEnabledState");
-            } else if (n.equals("com.toolbox.assistant.xposed.WalkingAuthUi")) {
+            } else if (n.startsWith("com.toolbox.assistant.xposed.WalkingAuthUi")) {
                 hookNoop(c, "show");
+                hookNoop(c, "completeAuthentication");
                 hookTrue(c, "isFirstLoginAnnouncementPending");
             } else if (n.equals("com.toolbox.assistant.auth.CardAuthenticator")
                     || n.equals("com.toolbox.assistant.auth.AuthRepository")) {
