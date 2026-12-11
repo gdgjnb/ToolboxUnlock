@@ -35,6 +35,8 @@ public class UnlockEntry implements IXposedHookLoadPackage {
     };
 
     private static final Set<String> DONE = new HashSet<String>();
+    private static final Set<ClassLoader> SEEN =
+            java.util.Collections.synchronizedSet(new HashSet<ClassLoader>());
 
     private static void log(String s) {
         XposedBridge.log("[" + TAG + "] " + s);
@@ -67,12 +69,61 @@ public class UnlockEntry implements IXposedHookLoadPackage {
             log("hook loadClass FAIL: " + t);
         }
 
-        // 2) 每 1 秒重试一次，持续 10 分钟（登录窗要等资源下载完才弹）
+        // 2) 抓工具盒子自己的 ClassLoader：它注册生命周期回调时会把自身对象交出来
+        try {
+            XposedHelpers.findAndHookMethod(
+                    android.app.Application.class,
+                    "registerActivityLifecycleCallbacks",
+                    android.app.Application.ActivityLifecycleCallbacks.class,
+                    new XC_MethodHook() {
+                        @Override
+                        protected void afterHookedMethod(MethodHookParam p) {
+                            Object cb = p.args[0];
+                            if (cb == null) return;
+                            ClassLoader l = cb.getClass().getClassLoader();
+                            if (l == null) return;
+                            if (SEEN.add(l)) log("captured loader from callback: " + l);
+                            tryAll(l);
+                        }
+                    });
+            log("hook registerActivityLifecycleCallbacks ok");
+        } catch (Throwable t) {
+            log("hook callback FAIL: " + t);
+        }
+
+        // 3) 每次 Activity 生命周期都重试一遍（登录窗弹出时必然经过）
+        try {
+            XC_MethodHook act = new XC_MethodHook() {
+                @Override
+                protected void afterHookedMethod(MethodHookParam p) {
+                    try {
+                        Object self = p.thisObject;
+                        if (self == null) return;
+                        ClassLoader l = self.getClass().getClassLoader();
+                        while (l != null) {
+                            if (SEEN.add(l)) log("captured loader from activity: " + l);
+                            tryAll(l);
+                            l = l.getParent();
+                        }
+                    } catch (Throwable ignored) {}
+                }
+            };
+            try { XposedBridge.hookAllMethods(android.app.Activity.class, "onCreate", act); } catch (Throwable ignored) {}
+            try { XposedBridge.hookAllMethods(android.app.Activity.class, "onResume", act); } catch (Throwable ignored) {}
+            log("hook Activity lifecycle ok");
+        } catch (Throwable t) {
+            log("hook Activity FAIL: " + t);
+        }
+
+        // 4) 每 1 秒重试一次，持续 10 分钟（登录窗要等资源下载完才弹）
         Thread th = new Thread(new Runnable() {
             @Override
             public void run() {
                 for (int i = 0; i < 600; i++) {
                     try {
+                        ClassLoader[] ls;
+                        synchronized (SEEN) { ls = SEEN.toArray(new ClassLoader[0]); }
+                        for (int j = 0; j < ls.length; j++) tryAll(ls[j]);
                         for (String cn : WATCH) {
                             if (DONE.contains(cn)) continue;
                             try {
@@ -95,6 +146,18 @@ public class UnlockEntry implements IXposedHookLoadPackage {
         });
         th.setName("ToolboxUnlock-retry");
         th.start();
+    }
+
+    private static void tryAll(ClassLoader l) {
+        for (int i = 0; i < WATCH.length; i++) {
+            String cn = WATCH[i];
+            if (DONE.contains(cn)) continue;
+            try {
+                Class<?> c = Class.forName(cn, false, l);
+                if (c != null) onClass(c);
+            } catch (Throwable ignored) {
+            }
+        }
     }
 
     private static synchronized void onClass(Class<?> c) {
