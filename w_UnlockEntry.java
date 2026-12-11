@@ -49,6 +49,8 @@ public class UnlockEntry implements IXposedHookLoadPackage {
     };
 
     private static final Set<String> DONE = new HashSet<String>();
+    private static final Set<Class<?>> HOOKED_LOADERS = new HashSet<Class<?>>();
+
     private static final Set<ClassLoader> SEEN =
             java.util.Collections.synchronizedSet(new HashSet<ClassLoader>());
 
@@ -131,6 +133,7 @@ public class UnlockEntry implements IXposedHookLoadPackage {
             if (l == null) return;
             if (l == UnlockEntry.class.getClassLoader()) return;
             if (SEEN.add(l)) log("captured loader from " + from + ": " + l);
+            hookLoaderClass(l.getClass());
             tryAll(l);
         } catch (Throwable ignored) {
         }
@@ -191,6 +194,7 @@ public class UnlockEntry implements IXposedHookLoadPackage {
     private static final Set<String> DIAG = new HashSet<String>();
 
     private static void tryAll(ClassLoader l) {
+        hookLoaderClass(l.getClass());
         for (int i = 0; i < EXTRA.length; i++) {
             String cn = EXTRA[i];
             if (DONE.contains(cn)) continue;
@@ -198,7 +202,7 @@ public class UnlockEntry implements IXposedHookLoadPackage {
                 Class<?> c = Class.forName(cn, false, l);
                 if (c != null) onClass(c);
             } catch (Throwable t) {
-                String key = l.hashCode() + "|" + cn;
+                String key = "f|" + cn;
                 if (DIAG.add(key)) log("classify FAIL " + cn + " : " + t);
             }
         }
@@ -209,7 +213,7 @@ public class UnlockEntry implements IXposedHookLoadPackage {
                 Class<?> c = Class.forName(cn, false, l);
                 if (c != null) onClass(c);
             } catch (Throwable t) {
-                String key = l.hashCode() + "|" + cn;
+                String key = "f|" + cn;
                 if (DIAG.add(key)) log("classify FAIL " + cn + " : " + t);
             }
         }
@@ -267,6 +271,37 @@ public class UnlockEntry implements IXposedHookLoadPackage {
             } catch (Throwable t) {
                 log("  - " + name + ": " + t);
             }
+        }
+    }
+
+    /**
+     * 关键：LspModuleClassLoader 重写了 loadClass，hook 基类收不到。
+     * 直接 hook 这个 loader 类自己的 loadClass / findClass，模块每加载一个类我们都能拿到 Class。
+     */
+    private static synchronized void hookLoaderClass(Class<?> lc) {
+        if (lc == null) return;
+        if (!HOOKED_LOADERS.add(lc)) return;
+        final XC_MethodHook cb = new XC_MethodHook() {
+            @Override
+            protected void afterHookedMethod(MethodHookParam p) {
+                Object r = p.getResult();
+                if (!(r instanceof Class)) return;
+                Class<?> c = (Class<?>) r;
+                String n = c.getName();
+                if (n != null && n.startsWith("com.toolbox.assistant.")) onClass(c);
+            }
+        };
+        try {
+            XposedBridge.hookAllMethods(lc, "loadClass", cb);
+            log("hooked " + lc.getName() + ".loadClass");
+        } catch (Throwable t) {
+            log("hook " + lc.getName() + ".loadClass FAIL: " + t);
+        }
+        try {
+            XposedBridge.hookAllMethods(lc, "findClass", cb);
+            log("hooked " + lc.getName() + ".findClass");
+        } catch (Throwable t) {
+            log("hook " + lc.getName() + ".findClass FAIL: " + t);
         }
     }
 
