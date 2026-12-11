@@ -13,10 +13,15 @@ import de.robv.android.xposed.XposedHelpers;
 import de.robv.android.xposed.callbacks.XC_LoadPackage;
 
 /**
- * 工具盒子 卡密绕过 v6（精简稳妥版）
+ * 工具盒子 卡密绕过 v9
  *
- * 只用最基础的 API：findAndHookMethod / hookMethod / hookAllMethods。
- * 核心手段：hook ClassLoader.loadClass，等 com.toolbox.assistant.* 的类一出现就挂 hook。
+ * 拿 ClassLoader 的三条路：
+ *   1) hook ClassLoader.loadClass —— 类迟到加载时命中
+ *   2) hook android.view.View 构造器 —— 工具盒子画窗口必然创建 View，
+ *      用 thisObject.getClass().getClassLoader() 拿到它自己的 LspModuleClassLoader
+ *   3) hook WindowManagerImpl.addView —— 兜底
+ *
+ * 拿到 loader 后用 Class.forName(name,false,loader) 主动加载目标类并挂 hook。
  */
 public class UnlockEntry implements IXposedHookLoadPackage {
 
@@ -35,8 +40,6 @@ public class UnlockEntry implements IXposedHookLoadPackage {
     };
 
     private static final Set<String> DONE = new HashSet<String>();
-    private static volatile boolean BUSY = false;
-
     private static final Set<ClassLoader> SEEN =
             java.util.Collections.synchronizedSet(new HashSet<ClassLoader>());
 
@@ -52,102 +55,106 @@ public class UnlockEntry implements IXposedHookLoadPackage {
 
         log("loaded in " + pkg + " / " + lp.processName);
 
-        // 1) 拦截 loadClass：任何类加载都会经过这里
+        hookLoadClass();
+        hookViewConstructors();
+        hookActivity();
+        startPoller();
+    }
+
+    // ------------------------------------------------------------- 1) loadClass
+
+    private void hookLoadClass() {
         try {
             XposedHelpers.findAndHookMethod(ClassLoader.class, "loadClass",
                     String.class, boolean.class, new XC_MethodHook() {
                 @Override
                 protected void afterHookedMethod(MethodHookParam p) {
                     Object r = p.getResult();
-                    if (r instanceof Class) {
-                        Class<?> c = (Class<?>) r;
-                        String n = c.getName();
-                        if (n != null && n.startsWith("com.toolbox.assistant.")) onClass(c);
-                    }
+                    if (!(r instanceof Class)) return;
+                    Class<?> c = (Class<?>) r;
+                    String n = c.getName();
+                    if (n == null) return;
+                    if (n.startsWith("com.toolbox.assistant.")) onClass(c);
                 }
             });
             log("hook ClassLoader.loadClass ok");
         } catch (Throwable t) {
             log("hook loadClass FAIL: " + t);
         }
+    }
 
-        // 2) 抓工具盒子自己的 ClassLoader：它注册生命周期回调时会把自身对象交出来
+    // ------------------------------------------------------- 2) View 构造器
+
+    private void hookViewConstructors() {
+        XC_MethodHook cb = new XC_MethodHook() {
+            @Override
+            protected void afterHookedMethod(MethodHookParam p) {
+                captureFrom(p.thisObject, "view");
+            }
+        };
         try {
-            XposedHelpers.findAndHookMethod(
-                    android.app.Application.class,
-                    "registerActivityLifecycleCallbacks",
-                    android.app.Application.ActivityLifecycleCallbacks.class,
-                    new XC_MethodHook() {
-                        @Override
-                        protected void afterHookedMethod(MethodHookParam p) {
-                            Object cb = p.args[0];
-                            if (cb == null) return;
-                            ClassLoader l = cb.getClass().getClassLoader();
-                            if (l == null) return;
-                            if (SEEN.add(l)) log("captured loader from callback: " + l);
-                            tryAll(l);
-                        }
-                    });
-            log("hook registerActivityLifecycleCallbacks ok");
+            XposedBridge.hookAllConstructors(android.view.View.class, cb);
+            log("hook View constructors ok");
         } catch (Throwable t) {
-            log("hook callback FAIL: " + t);
+            log("hook View FAIL: " + t);
         }
-
-        // 3) 每次 Activity 生命周期都重试一遍（登录窗弹出时必然经过）
+        // 子类构造器不走 View 的构造器 hook 时，addView 兜底
         try {
-            XC_MethodHook act = new XC_MethodHook() {
+            Class<?> wmi = Class.forName("android.view.WindowManagerImpl");
+            XposedBridge.hookAllMethods(wmi, "addView", new XC_MethodHook() {
                 @Override
                 protected void afterHookedMethod(MethodHookParam p) {
-                    try {
-                        Object self = p.thisObject;
-                        if (self == null) return;
-                        ClassLoader l = self.getClass().getClassLoader();
-                        while (l != null) {
-                            if (SEEN.add(l)) log("captured loader from activity: " + l);
-                            tryAll(l);
-                            l = l.getParent();
-                        }
-                    } catch (Throwable ignored) {}
+                    if (p.args != null && p.args.length > 0) {
+                        captureFrom(p.args[0], "addView");
+                    }
                 }
-            };
-            try { XposedBridge.hookAllMethods(android.app.Activity.class, "onCreate", act); } catch (Throwable ignored) {}
-            try { XposedBridge.hookAllMethods(android.app.Activity.class, "onResume", act); } catch (Throwable ignored) {}
-            log("hook Activity lifecycle ok");
+            });
+            log("hook WindowManagerImpl.addView ok");
+        } catch (Throwable t) {
+            log("addView hook skip: " + t);
+        }
+    }
+
+    private static void captureFrom(Object obj, String from) {
+        if (obj == null) return;
+        try {
+            ClassLoader l = obj.getClass().getClassLoader();
+            if (l == null) return;
+            if (l == UnlockEntry.class.getClassLoader()) return;
+            if (SEEN.add(l)) log("captured loader from " + from + ": " + l);
+            tryAll(l);
+        } catch (Throwable ignored) {
+        }
+    }
+
+    // ------------------------------------------------------- 3) Activity 重试
+
+    private void hookActivity() {
+        XC_MethodHook cb = new XC_MethodHook() {
+            @Override
+            protected void afterHookedMethod(MethodHookParam p) {
+                try {
+                    ClassLoader l = p.thisObject.getClass().getClassLoader();
+                    while (l != null) {
+                        if (SEEN.add(l)) log("captured loader from activity: " + l);
+                        tryAll(l);
+                        l = l.getParent();
+                    }
+                } catch (Throwable ignored) {
+                }
+            }
+        };
+        try {
+            XposedBridge.hookAllMethods(android.app.Activity.class, "onCreate", cb);
+            log("hook Activity.onCreate ok");
         } catch (Throwable t) {
             log("hook Activity FAIL: " + t);
         }
+    }
 
-        // 3.5) 关键：工具盒子每次装 hook 都会把自己的回调对象交出来，
-        //      那个对象的 ClassLoader 就是 LspModuleClassLoader
-        try {
-            XC_MethodHook bridgeCb = new XC_MethodHook() {
-                @Override
-                protected void afterHookedMethod(MethodHookParam p) {
-                    if (BUSY) return;
-                    try {
-                        Object[] args = p.args;
-                        for (int i = 0; i < args.length; i++) {
-                            Object a = args[i];
-                            if (a == null) continue;
-                            if (!(a instanceof XC_MethodHook)) continue;
-                            ClassLoader l = a.getClass().getClassLoader();
-                            if (l == null) continue;
-                            if (l == UnlockEntry.class.getClassLoader()) continue;
-                            if (SEEN.add(l)) log("captured loader from bridge: " + l);
-                            tryAll(l);
-                        }
-                    } catch (Throwable ignored) {}
-                }
-            };
-            XposedBridge.hookAllMethods(XposedBridge.class, "hookMethod", bridgeCb);
-            XposedBridge.hookAllMethods(XposedBridge.class, "hookAllMethods", bridgeCb);
-            XposedBridge.hookAllMethods(XposedBridge.class, "hookAllConstructors", bridgeCb);
-            log("hook XposedBridge.* ok");
-        } catch (Throwable t) {
-            log("hook XposedBridge FAIL: " + t);
-        }
+    // ------------------------------------------------------- 4) 轮询
 
-        // 4) 每 1 秒重试一次，持续 10 分钟（登录窗要等资源下载完才弹）
+    private void startPoller() {
         Thread th = new Thread(new Runnable() {
             @Override
             public void run() {
@@ -156,14 +163,6 @@ public class UnlockEntry implements IXposedHookLoadPackage {
                         ClassLoader[] ls;
                         synchronized (SEEN) { ls = SEEN.toArray(new ClassLoader[0]); }
                         for (int j = 0; j < ls.length; j++) tryAll(ls[j]);
-                        for (String cn : WATCH) {
-                            if (DONE.contains(cn)) continue;
-                            try {
-                                Class.forName(cn, false,
-                                        UnlockEntry.class.getClassLoader());
-                            } catch (Throwable ignored) {
-                            }
-                        }
                         if (DONE.size() >= WATCH.length) {
                             log("all hooked (" + DONE.size() + ")");
                             return;
@@ -173,10 +172,10 @@ public class UnlockEntry implements IXposedHookLoadPackage {
                         break;
                     }
                 }
-                log("retry loop end, hooked=" + DONE.size() + "/" + WATCH.length);
+                log("poller end, hooked=" + DONE.size() + "/" + WATCH.length);
             }
         });
-        th.setName("ToolboxUnlock-retry");
+        th.setName("ToolboxUnlock-poll");
         th.start();
     }
 
@@ -192,11 +191,12 @@ public class UnlockEntry implements IXposedHookLoadPackage {
         }
     }
 
+    // ------------------------------------------------------- 挂钩子
+
     private static synchronized void onClass(Class<?> c) {
         String n = c.getName();
         if (DONE.contains(n)) return;
         DONE.add(n);
-        BUSY = true;
         log("class: " + n);
         try {
             if (n.equals("com.toolbox.assistant.auth.CardAuthBridge")) {
@@ -213,7 +213,7 @@ public class UnlockEntry implements IXposedHookLoadPackage {
                 hookEnable(c, "setModuleEnabled");
                 hookEnable(c, "setModuleEnabledState");
             } else if (n.equals("com.toolbox.assistant.xposed.WalkingAuthUi")) {
-                hookVoid(c, "show");
+                hookNoop(c, "show");
                 hookTrue(c, "isFirstLoginAnnouncementPending");
             } else if (n.equals("com.toolbox.assistant.auth.CardAuthenticator")
                     || n.equals("com.toolbox.assistant.auth.AuthRepository")) {
@@ -222,8 +222,6 @@ public class UnlockEntry implements IXposedHookLoadPackage {
             }
         } catch (Throwable t) {
             log("onClass " + n + " err: " + t);
-        } finally {
-            BUSY = false;
         }
     }
 
@@ -243,12 +241,12 @@ public class UnlockEntry implements IXposedHookLoadPackage {
                 });
                 log("  + " + name + "() -> true");
             } catch (Throwable t) {
-                log("  - " + name + " : " + t);
+                log("  - " + name + ": " + t);
             }
         }
     }
 
-    private static void hookVoid(Class<?> c, String name) {
+    private static void hookNoop(Class<?> c, String name) {
         Method[] ms = c.getDeclaredMethods();
         for (int i = 0; i < ms.length; i++) {
             Method m = ms[i];
@@ -263,7 +261,7 @@ public class UnlockEntry implements IXposedHookLoadPackage {
                 });
                 log("  + " + name + "() -> noop");
             } catch (Throwable t) {
-                log("  - " + name + " : " + t);
+                log("  - " + name + ": " + t);
             }
         }
     }
@@ -283,17 +281,18 @@ public class UnlockEntry implements IXposedHookLoadPackage {
                 });
                 log("  + authorizationStatus() -> " + AUTH_OK);
             } catch (Throwable t) {
-                log("  - authorizationStatus : " + t);
+                log("  - authorizationStatus: " + t);
             }
         }
     }
 
     private static void hookLogin(Class<?> c) {
-        Class<?> rc = null;
+        Class<?> rc;
         try {
             rc = XposedHelpers.findClass(
                     "com.toolbox.assistant.auth.AuthResult", c.getClassLoader());
         } catch (Throwable t) {
+            log("  - AuthResult not found: " + t);
             return;
         }
         if (rc == null) return;
@@ -309,8 +308,7 @@ public class UnlockEntry implements IXposedHookLoadPackage {
                     @Override
                     protected Object replaceHookedMethod(MethodHookParam p) {
                         try {
-                            return XposedHelpers.newInstance(resultCls,
-                                    Boolean.TRUE, "");
+                            return XposedHelpers.newInstance(resultCls, Boolean.TRUE, "");
                         } catch (Throwable t) {
                             return null;
                         }
@@ -318,7 +316,7 @@ public class UnlockEntry implements IXposedHookLoadPackage {
                 });
                 log("  + login() -> AuthResult(true)");
             } catch (Throwable t) {
-                log("  - login : " + t);
+                log("  - login: " + t);
             }
         }
     }
@@ -348,7 +346,7 @@ public class UnlockEntry implements IXposedHookLoadPackage {
                 });
                 log("  + " + name + "(..,boolean) -> true");
             } catch (Throwable t) {
-                log("  - " + name + " : " + t);
+                log("  - " + name + ": " + t);
             }
         }
     }
