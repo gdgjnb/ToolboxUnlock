@@ -195,6 +195,7 @@ public class UnlockEntry implements IXposedHookLoadPackage {
 
     private static void tryAll(ClassLoader l) {
         hookLoaderClass(l.getClass());
+        loadViaDexPathList(l);
         for (int i = 0; i < EXTRA.length; i++) {
             String cn = EXTRA[i];
             if (DONE.contains(cn)) continue;
@@ -272,6 +273,73 @@ public class UnlockEntry implements IXposedHookLoadPackage {
                 log("  - " + name + ": " + t);
             }
         }
+    }
+
+    /**
+     * 绕过 loadClass 重写：反射 BaseDexClassLoader.pathList -> DexPathList.dexElements
+     * -> Element.dexFile -> DexFile.loadClassBinaryName(name, loader)
+     */
+    private static void loadViaDexPathList(ClassLoader loader) {
+        try {
+            java.lang.reflect.Field plF = Class.forName("dalvik.system.BaseDexClassLoader")
+                    .getDeclaredField("pathList");
+            plF.setAccessible(true);
+            Object pl = plF.get(loader);
+            if (pl == null) return;
+            java.lang.reflect.Field elF = pl.getClass().getDeclaredField("dexElements");
+            elF.setAccessible(true);
+            Object[] elements = (Object[]) elF.get(pl);
+            if (elements == null) return;
+
+            Class<?> dexFileCls = Class.forName("dalvik.system.DexFile");
+            java.lang.reflect.Method load = null;
+            java.lang.reflect.Method[] mm = dexFileCls.getDeclaredMethods();
+            for (int i = 0; i < mm.length; i++) {
+                if (mm[i].getName().equals("loadClassBinaryName")
+                        && mm[i].getParameterTypes().length == 2) {
+                    load = mm[i];
+                    break;
+                }
+            }
+            if (load == null) {
+                if (DIAG.add("nodex")) log("DexFile.loadClassBinaryName not found");
+                return;
+            }
+            load.setAccessible(true);
+
+            String[] names = allNames();
+            for (int e = 0; e < elements.length; e++) {
+                Object el = elements[e];
+                if (el == null) continue;
+                Object dexFile = null;
+                try {
+                    java.lang.reflect.Field dfF = el.getClass().getDeclaredField("dexFile");
+                    dfF.setAccessible(true);
+                    dexFile = dfF.get(el);
+                } catch (Throwable ignored) {}
+                if (dexFile == null) continue;
+                for (int i = 0; i < names.length; i++) {
+                    if (DONE.contains(names[i])) continue;
+                    try {
+                        Object c = load.invoke(dexFile, names[i], loader);
+                        if (c instanceof Class) onClass((Class<?>) c);
+                    } catch (Throwable t) {
+                        String k = "d|" + names[i];
+                        if (DIAG.add(k)) log("dexlist FAIL " + names[i] + " : " + t);
+                    }
+                }
+            }
+        } catch (Throwable t) {
+            if (DIAG.add("dpl")) log("DexPathList probe FAIL: " + t);
+        }
+    }
+
+    private static String[] allNames() {
+        String[] r = new String[WATCH.length + EXTRA.length];
+        int k = 0;
+        for (int i = 0; i < WATCH.length; i++) r[k++] = WATCH[i];
+        for (int i = 0; i < EXTRA.length; i++) r[k++] = EXTRA[i];
+        return r;
     }
 
     /**
