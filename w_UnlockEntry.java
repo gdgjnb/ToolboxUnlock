@@ -112,22 +112,6 @@ public class UnlockEntry implements IXposedHookLoadPackage {
             Class<?> wmi = Class.forName("android.view.WindowManagerImpl");
             XposedBridge.hookAllMethods(wmi, "addView", new XC_MethodHook() {
                 @Override
-                protected void beforeHookedMethod(MethodHookParam p) {
-                    // 物理拦截：调用栈里出现 WalkingAuthUi 就不加这个窗口
-                    try {
-                        StackTraceElement[] st = new Throwable().getStackTrace();
-                        for (int i = 0; i < st.length; i++) {
-                            String cn = st[i].getClassName();
-                            if (cn != null && cn.indexOf("WalkingAuthUi") >= 0) {
-                                log("blocked addView from " + cn);
-                                p.setResult(null);
-                                return;
-                            }
-                        }
-                    } catch (Throwable ignored) {}
-                }
-
-                @Override
                 protected void afterHookedMethod(MethodHookParam p) {
                     if (p.args != null && p.args.length > 0) {
                         captureFrom(p.args[0], "addView");
@@ -204,6 +188,8 @@ public class UnlockEntry implements IXposedHookLoadPackage {
         th.start();
     }
 
+    private static final Set<String> DIAG = new HashSet<String>();
+
     private static void tryAll(ClassLoader l) {
         for (int i = 0; i < EXTRA.length; i++) {
             String cn = EXTRA[i];
@@ -211,7 +197,9 @@ public class UnlockEntry implements IXposedHookLoadPackage {
             try {
                 Class<?> c = Class.forName(cn, false, l);
                 if (c != null) onClass(c);
-            } catch (Throwable ignored) {
+            } catch (Throwable t) {
+                String key = l.hashCode() + "|" + cn;
+                if (DIAG.add(key)) log("classify FAIL " + cn + " : " + t);
             }
         }
         for (int i = 0; i < WATCH.length; i++) {
@@ -220,7 +208,9 @@ public class UnlockEntry implements IXposedHookLoadPackage {
             try {
                 Class<?> c = Class.forName(cn, false, l);
                 if (c != null) onClass(c);
-            } catch (Throwable ignored) {
+            } catch (Throwable t) {
+                String key = l.hashCode() + "|" + cn;
+                if (DIAG.add(key)) log("classify FAIL " + cn + " : " + t);
             }
         }
     }
@@ -247,8 +237,7 @@ public class UnlockEntry implements IXposedHookLoadPackage {
                 hookEnable(c, "setModuleEnabled");
                 hookEnable(c, "setModuleEnabledState");
             } else if (n.startsWith("com.toolbox.assistant.xposed.WalkingAuthUi")) {
-                hookNoop(c, "show");
-                hookNoop(c, "completeAuthentication");
+                hookShowAsSuccess(c);
                 hookTrue(c, "isFirstLoginAnnouncementPending");
             } else if (n.equals("com.toolbox.assistant.auth.CardAuthenticator")
                     || n.equals("com.toolbox.assistant.auth.AuthRepository")) {
@@ -277,6 +266,51 @@ public class UnlockEntry implements IXposedHookLoadPackage {
                 log("  + " + name + "() -> true");
             } catch (Throwable t) {
                 log("  - " + name + ": " + t);
+            }
+        }
+    }
+
+    /**
+     * WalkingAuthUi.show(Activity, Context, String, Runnable)
+     * 最后一个参数是「登录成功」回调 —— 不弹窗，直接把它跑掉。
+     */
+    private static void hookShowAsSuccess(Class<?> c) {
+        Method[] ms = c.getDeclaredMethods();
+        for (int i = 0; i < ms.length; i++) {
+            final Method m = ms[i];
+            if (!m.getName().equals("show")) continue;
+            try {
+                m.setAccessible(true);
+                XposedBridge.hookMethod(m, new XC_MethodReplacement() {
+                    @Override
+                    protected Object replaceHookedMethod(MethodHookParam p) {
+                        try {
+                            Object[] a = p.args;
+                            Runnable done = null;
+                            for (int k = 0; k < a.length; k++) {
+                                if (a[k] instanceof Runnable) done = (Runnable) a[k];
+                            }
+                            log("show() intercepted, callback=" + done);
+                            if (done != null) {
+                                final Runnable r = done;
+                                try {
+                                    new android.os.Handler(
+                                        android.os.Looper.getMainLooper()).post(r);
+                                    log("  posted success callback to main");
+                                } catch (Throwable t) {
+                                    r.run();
+                                    log("  ran callback inline");
+                                }
+                            }
+                        } catch (Throwable t) {
+                            log("  show intercept err: " + t);
+                        }
+                        return null;
+                    }
+                });
+                log("  + show() -> auto success");
+            } catch (Throwable t) {
+                log("  - show: " + t);
             }
         }
     }
