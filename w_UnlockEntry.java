@@ -4,8 +4,9 @@ import android.app.Application;
 
 import java.io.File;
 import java.lang.reflect.Method;
-import java.util.ArrayList;
-import java.util.List;
+import java.util.Arrays;
+import java.util.HashSet;
+import java.util.Set;
 
 import de.robv.android.xposed.IXposedHookLoadPackage;
 import de.robv.android.xposed.XC_MethodHook;
@@ -15,12 +16,11 @@ import de.robv.android.xposed.XposedHelpers;
 import de.robv.android.xposed.callbacks.XC_LoadPackage;
 
 /**
- * 工具盒子（com.toolbox.assistant）卡密绕过 v2
+ * 工具盒子 卡密绕过 v4
  *
- * v2 新增：
- *   - 不再弹游戏内登录窗（WalkingAuthUi.show 置空）
- *   - CardAuthenticator.login / AuthRepository.login 直接返回 AuthResult(true, "")
- *   - isFirstLoginAnnouncementPending 恒 false
+ * v4 关键改动：工具盒子的类不是由游戏默认 ClassLoader 加载的，而是 LSPosed 运行时
+ * 用独立 LspModuleClassLoader + InMemoryDexFile 从 files/hkp/modules/toolbox-HKP/*.apk 载入。
+ * 所以改成 hook ClassLoader.loadClass / Class.forName，类一出现立刻挂 hook。
  */
 public class UnlockEntry implements IXposedHookLoadPackage {
 
@@ -30,159 +30,280 @@ public class UnlockEntry implements IXposedHookLoadPackage {
     private static final String KILL_SWITCH = "/sdcard/ToolboxUnlock.off";
     private static final int AUTHORIZED_STATUS = 5;
 
-    private static final String C_BRIDGE   = "com.toolbox.assistant.auth.CardAuthBridge";
-    private static final String C_GATEWAY  = "com.toolbox.assistant.nativebridge.DirectNativeModuleGateway";
-    private static final String C_NATIVE   = "com.toolbox.assistant.nativebridge.NativeModuleBridge";
-    private static final String C_AUTHREPO = "com.toolbox.assistant.auth.AuthRepository";
-    private static final String C_AUTHER   = "com.toolbox.assistant.auth.CardAuthenticator";
-    private static final String C_AUTHUI   = "com.toolbox.assistant.xposed.WalkingAuthUi";
-    private static final String C_MODCALL  = "com.toolbox.assistant.ui.module.ModulesCall";
+    private static final Set<String> WATCH = new HashSet<String>(Arrays.asList(
+            "com.toolbox.assistant.auth.CardAuthBridge",
+            "com.toolbox.assistant.auth.CardAuthenticator",
+            "com.toolbox.assistant.auth.AuthRepository",
+            "com.toolbox.assistant.nativebridge.DirectNativeModuleGateway",
+            "com.toolbox.assistant.nativebridge.NativeModuleBridge",
+            "com.toolbox.assistant.xposed.WalkingAuthUi",
+            "com.toolbox.assistant.ui.module.ModulesCall"
+    ));
 
-    private static final String LOG_FILE = "/sdcard/ToolboxUnlock.log";
+    private static final Set<String> DONE = new HashSet<String>();
+    private static final Set<ClassLoader> SEEN = new java.util.Collections.synchronizedSet(
+            new HashSet<ClassLoader>());
 
     private static void log(String s) {
         XposedBridge.log("[" + TAG + "] " + s);
-        try {
-            java.io.FileOutputStream f = new java.io.FileOutputStream(LOG_FILE, true);
-            try {
-                f.write((android.os.Process.myPid() + " " + s + "\n").getBytes("UTF-8"));
-            } finally { f.close(); }
-        } catch (Throwable ignored) {}
     }
 
     @Override
     public void handleLoadPackage(XC_LoadPackage.LoadPackageParam lpparam) throws Throwable {
-        String pkg = lpparam.packageName;
+        final String pkg = lpparam.packageName;
         if (!PKG_MODULE.equals(pkg) && !PKG_GAME.equals(pkg)) return;
-        if (new File(KILL_SWITCH).exists()) { log("kill switch, skip " + pkg); return; }
+        if (new File(KILL_SWITCH).exists()) { log("kill switch on, skip " + pkg); return; }
 
-        final ClassLoader cl = lpparam.classLoader;
         log("loaded in " + pkg + " / " + lpparam.processName);
 
-        // 1) 布尔闸门
-        hookBool(cl, C_BRIDGE, "canEnableModules");
-        hookBool(cl, C_BRIDGE, "isAuthenticated");
-        hookBool(cl, C_GATEWAY, "hasAuthorization");
-        hookBool(cl, C_GATEWAY, "requestModuleEnablePermission");
-        hookBool(cl, C_AUTHREPO, "isLoggedIn");
-        hookBool(cl, C_AUTHER, "isLoggedIn");
-        hookBool(cl, C_NATIVE, "isCoreReady");
-        hookBool(cl, C_AUTHUI, "isFirstLoginAnnouncementPending");
+        // 1) 直接挂（万一类已可见）
+        for (String cn : WATCH) hookClassByName(lpparam.classLoader, cn);
 
-        // 2) 授权状态码（5 = 已授权，逆向确认）
-        hookStatus(cl);
+        // 2) 拦截 ClassLoader：工具盒子的类从动态 dex 载入，必须走这条路
+        hookClassLoader();
 
-        // 3) 登录窗：直接不弹
-        hookNoop(cl, C_AUTHUI, "show");
+        // 3) 进程内所有已存在的 ClassLoader 都扫一遍
+        try {
+            hookExistingLoaders();
+        } catch (Throwable t) { log("scan loaders fail: " + t); }
 
-        // 4) login(...) -> AuthResult(true, "")
-        hookLogin(cl, C_AUTHER);
-        hookLogin(cl, C_AUTHREPO);
+        // 4) DexFile 直接按名加载（LspModuleClassLoader 走这条，绕过 ClassLoader.loadClass）
+        hookDexFileLoader();
 
-        // 5) 模块开关
-        hookSetEnabled(cl, C_NATIVE, "setModuleEnabled");
-        hookSetEnabled(cl, C_MODCALL, "setModuleEnabled");
-        hookSetEnabled(cl, C_MODCALL, "setModuleEnabledState");
-
-        // 6) 类延迟加载：轮询 20 秒，类一出现就挂 hook
-        new Thread(new Runnable() {
-            @Override public void run() {
-                for (int i = 0; i < 100; i++) {
-                    try {
-                        Class<?> ui = XposedHelpers.findClassIfExists(C_AUTHUI, cl);
-                        if (ui != null) {
-                            hookNoop(cl, C_AUTHUI, "show");
-                            hookBool(cl, C_AUTHUI, "isFirstLoginAnnouncementPending");
-                            hookNoop(cl, C_AUTHUI + "$AuthWindowController", "show");
-                            log("polled hook on WalkingAuthUi (try " + i + ")");
-                            return;
-                        }
-                        Thread.sleep(200);
-                    } catch (Throwable t) { break; }
-                }
-                log("poll gave up, WalkingAuthUi never loaded");
-            }
-        }, "ToolboxUnlock-poll").start();
+        // 5) Activity 生命周期：每次界面切换都重试一次（登录窗弹出时必然会走 Activity 回调）
+        hookActivityLifecycle();
     }
 
-    private void hookBool(ClassLoader cl, String cn, String mn) {
+    // ---------------------------------------------------------------- 核心
+
+    private void hookClassLoader() {
+        try {
+            XC_MethodHook h = new XC_MethodHook() {
+                @Override protected void afterHookedMethod(MethodHookParam p) {
+                    Object self = p.thisObject;
+                    if (self instanceof ClassLoader) {
+                        ClassLoader cl0 = (ClassLoader) self;
+                        if (cl0 != UnlockEntry.class.getClassLoader()) SEEN.add(cl0);
+                    }
+                    if (p.getThrowable() != null) return;
+                    Object r = p.getResult();
+                    if (r instanceof Class) {
+                        String n = ((Class<?>) r).getName();
+                        if (n.startsWith("com.toolbox.assistant.") && WATCH.contains(n)) {
+                            hookLoadedClass((Class<?>) r);
+                        }
+                    }
+                }
+            };
+            XposedHelpers.findAndHookMethod(ClassLoader.class, "loadClass",
+                    String.class, boolean.class, h);
+            XposedHelpers.findAndHookMethod(ClassLoader.class, "loadClass", String.class, h);
+            XposedBridge.hookAllMethods(Class.class, "forName", new XC_MethodHook() {
+                @Override protected void afterHookedMethod(MethodHookParam p) {
+                    Object self = p.thisObject;
+                    if (self instanceof ClassLoader) {
+                        ClassLoader cl0 = (ClassLoader) self;
+                        if (cl0 != UnlockEntry.class.getClassLoader()) SEEN.add(cl0);
+                    }
+                    if (p.getThrowable() != null) return;
+                    Object r = p.getResult();
+                    if (r instanceof Class) {
+                        String n = ((Class<?>) r).getName();
+                        if (WATCH.contains(n)) hookLoadedClass((Class<?>) r);
+                    }
+                }
+            });
+            log("classloader hooks installed");
+            new Thread(new Runnable() {
+                @Override public void run() {
+                    for (int i = 0; i < 1200; i++) {
+                        try {
+                            ClassLoader[] ls;
+                            synchronized (SEEN) { ls = SEEN.toArray(new ClassLoader[0]); }
+                            for (ClassLoader l : ls) {
+                                for (String cn : WATCH) {
+                                    if (DONE.contains(cn)) continue;
+                                    Class<?> c = null;
+                                    try { c = l.loadClass(cn); } catch (Throwable ignored) {}
+                                    if (c != null) hookLoadedClass(c);
+                                }
+                            }
+                            if (DONE.size() >= WATCH.size()) { log("all target classes hooked"); return; }
+                            Thread.sleep(1000);
+                        } catch (Throwable t) { break; }
+                    }
+                    log("poller exit, hooked=" + DONE.size() + "/" + WATCH.size());
+                }
+            }, "ToolboxUnlock-poller").start();
+        } catch (Throwable t) { log("classloader hook fail: " + t); }
+    }
+
+    private void hookExistingLoaders() {
+        try {
+            java.lang.reflect.Field f = ClassLoader.class.getDeclaredField("systemClassLoader");
+            f.setAccessible(true);
+        } catch (Throwable ignored) {}
+        // 主动构造一次游戏主线 classloader 上的类（无副作用），保留 v1 行为
+        for (String cn : WATCH) hookClassByName(UnlockEntry.class.getClassLoader(), cn);
+    }
+
+    private void hookDexFileLoader() {
+        try {
+            XC_MethodHook h = new XC_MethodHook() {
+                @Override protected void afterHookedMethod(MethodHookParam p) {
+                    Object r = p.getResult();
+                    if (r instanceof Class) {
+                        Class<?> c = (Class<?>) r;
+                        String n = c.getName();
+                        if (n.startsWith("com.toolbox.assistant.")) {
+                            if (WATCH.contains(n)) hookLoadedClass(c);
+                        }
+                    }
+                }
+            };
+            Class<?> df = Class.forName("dalvik.system.DexFile");
+            for (java.lang.reflect.Method m : df.getDeclaredMethods()) {
+                if (!m.getName().startsWith("loadClass")) continue;
+                m.setAccessible(true);
+                XposedBridge.hookMethod(m, h);
+                log("hook DexFile." + m.getName());
+            }
+        } catch (Throwable t) { log("DexFile hook fail: " + t); }
+    }
+
+    private void hookActivityLifecycle() {
+        try {
+            XC_MethodHook h = new XC_MethodHook() {
+                @Override protected void afterHookedMethod(MethodHookParam p) {
+                    try {
+                        ClassLoader l = p.thisObject.getClass().getClassLoader();
+                        while (l != null) {
+                            SEEN.add(l);
+                            l = l.getParent();
+                        }
+                        for (ClassLoader cl2 : SEEN.toArray(new ClassLoader[0])) {
+                            for (String cn : WATCH) {
+                                if (DONE.contains(cn)) continue;
+                                Class<?> c = null;
+                                try { c = cl2.loadClass(cn); } catch (Throwable ignored) {}
+                                if (c != null) hookLoadedClass(c);
+                            }
+                        }
+                    } catch (Throwable ignored) {}
+                }
+            };
+            for (String mn : new String[]{"onCreate", "onResume", "onStart"}) {
+                try { XposedBridge.hookAllMethods(android.app.Activity.class, mn, h); } catch (Throwable ignored) {}
+            }
+            log("activity lifecycle hooks installed");
+        } catch (Throwable t) { log("activity hook fail: " + t); }
+    }
+
+    private void hookClassByName(ClassLoader cl, String cn) {
         try {
             Class<?> c = XposedHelpers.findClassIfExists(cn, cl);
-            if (c == null) return;
-            for (final Method m : c.getDeclaredMethods()) {
-                if (!m.getName().equals(mn) || m.getReturnType() != boolean.class) continue;
+            if (c != null) hookLoadedClass(c);
+        } catch (Throwable ignored) {}
+    }
+
+    private synchronized void hookLoadedClass(Class<?> c) {
+        String cn = c.getName();
+        if (DONE.contains(cn)) return;
+        DONE.add(cn);
+        log("class appeared: " + cn + " (loader=" + c.getClassLoader() + ")");
+        try {
+            if (cn.equals("com.toolbox.assistant.auth.CardAuthBridge")) {
+                hookBool(c, "canEnableModules");
+                hookBool(c, "isAuthenticated");
+                hookStatus(c);
+            } else if (cn.equals("com.toolbox.assistant.nativebridge.DirectNativeModuleGateway")) {
+                hookBool(c, "hasAuthorization");
+                hookBool(c, "requestModuleEnablePermission");
+            } else if (cn.equals("com.toolbox.assistant.nativebridge.NativeModuleBridge")) {
+                hookBool(c, "isCoreReady");
+                hookSetEnabled(c, "setModuleEnabled");
+            } else if (cn.equals("com.toolbox.assistant.ui.module.ModulesCall")) {
+                hookSetEnabled(c, "setModuleEnabled");
+                hookSetEnabled(c, "setModuleEnabledState");
+            } else if (cn.equals("com.toolbox.assistant.xposed.WalkingAuthUi")) {
+                hookNoop(c, "show");
+                hookBool(c, "isFirstLoginAnnouncementPending");
+            } else if (cn.equals("com.toolbox.assistant.auth.CardAuthenticator")
+                    || cn.equals("com.toolbox.assistant.auth.AuthRepository")) {
+                hookBool(c, "isLoggedIn");
+                hookLogin(c);
+            }
+        } catch (Throwable t) { log("hook " + cn + " fail: " + t); }
+    }
+
+    // ---------------------------------------------------------------- 工具
+
+    private void hookBool(Class<?> c, String mn) {
+        for (final Method m : c.getDeclaredMethods()) {
+            if (!m.getName().equals(mn) || m.getReturnType() != boolean.class) continue;
+            try {
                 m.setAccessible(true);
                 XposedBridge.hookMethod(m, new XC_MethodReplacement() {
                     @Override protected Object replaceHookedMethod(MethodHookParam p) { return Boolean.TRUE; }
                 });
-                log("hook " + cn + "." + mn + " -> true");
-            }
-        } catch (Throwable t) { log("fail " + cn + "." + mn + ": " + t); }
+                log("  hook " + mn + " -> true" + (isNative(m) ? " [native]" : ""));
+            } catch (Throwable t) { log("  hook " + mn + " fail: " + t); }
+        }
     }
 
-    private void hookNoop(ClassLoader cl, String cn, String mn) {
-        try {
-            Class<?> c = XposedHelpers.findClassIfExists(cn, cl);
-            if (c == null) return;
-            for (final Method m : c.getDeclaredMethods()) {
-                if (!m.getName().equals(mn)) continue;
+    private void hookNoop(Class<?> c, String mn) {
+        for (final Method m : c.getDeclaredMethods()) {
+            if (!m.getName().equals(mn)) continue;
+            try {
                 m.setAccessible(true);
                 XposedBridge.hookMethod(m, new XC_MethodReplacement() {
                     @Override protected Object replaceHookedMethod(MethodHookParam p) { return null; }
                 });
-                log("hook " + cn + "." + mn + " -> noop");
-            }
-        } catch (Throwable t) { log("fail " + cn + "." + mn + ": " + t); }
+                log("  hook " + mn + " -> noop");
+            } catch (Throwable t) { log("  hook " + mn + " fail: " + t); }
+        }
     }
 
-    private void hookStatus(ClassLoader cl) {
-        try {
-            Class<?> c = XposedHelpers.findClassIfExists(C_BRIDGE, cl);
-            if (c == null) return;
-            for (final Method m : c.getDeclaredMethods()) {
-                if (!m.getName().equals("authorizationStatus")) continue;
+    private void hookStatus(Class<?> c) {
+        for (final Method m : c.getDeclaredMethods()) {
+            if (!m.getName().equals("authorizationStatus")) continue;
+            try {
                 m.setAccessible(true);
-                XposedBridge.hookMethod(m, new XC_MethodHook() {
-                    @Override protected void beforeHookedMethod(MethodHookParam p) {
-                        p.setResult(AUTHORIZED_STATUS);
-                    }
+                XposedBridge.hookMethod(m, new XC_MethodReplacement() {
+                    @Override protected Object replaceHookedMethod(MethodHookParam p) { return AUTHORIZED_STATUS; }
                 });
-                log("hook authorizationStatus -> " + AUTHORIZED_STATUS);
-            }
-        } catch (Throwable t) { log("fail status: " + t); }
+                log("  hook authorizationStatus -> " + AUTHORIZED_STATUS);
+            } catch (Throwable t) { log("  hook status fail: " + t); }
+        }
     }
 
-    private void hookLogin(ClassLoader cl, String cn) {
-        try {
-            Class<?> c = XposedHelpers.findClassIfExists(cn, cl);
-            if (c == null) return;
-            final Class<?> resultCls = XposedHelpers.findClassIfExists(
-                    "com.toolbox.assistant.auth.AuthResult", cl);
-            if (resultCls == null) return;
-            for (final Method m : c.getDeclaredMethods()) {
-                if (!m.getName().equals("login")) continue;
-                if (m.getParameterTypes().length != 2) continue;
+    private void hookLogin(Class<?> c) {
+        Class<?> rc = null;
+        try { rc = XposedHelpers.findClassIfExists("com.toolbox.assistant.auth.AuthResult", c.getClassLoader()); }
+        catch (Throwable ignored) {}
+        if (rc == null) return;
+        final Class<?> resultCls = rc;
+        for (final Method m : c.getDeclaredMethods()) {
+            if (!m.getName().equals("login") || m.getParameterTypes().length != 2) continue;
+            try {
                 m.setAccessible(true);
                 XposedBridge.hookMethod(m, new XC_MethodReplacement() {
                     @Override protected Object replaceHookedMethod(MethodHookParam p) {
-                        try {
-                            return XposedHelpers.newInstance(resultCls, Boolean.TRUE, "");
-                        } catch (Throwable t) { return null; }
+                        try { return XposedHelpers.newInstance(resultCls, Boolean.TRUE, ""); }
+                        catch (Throwable t) { return null; }
                     }
                 });
-                log("hook " + cn + ".login -> AuthResult(true)");
-            }
-        } catch (Throwable t) { log("fail login " + cn + ": " + t); }
+                log("  hook login -> AuthResult(true)");
+            } catch (Throwable t) { log("  hook login fail: " + t); }
+        }
     }
 
-    private void hookSetEnabled(ClassLoader cl, String cn, String mn) {
-        try {
-            Class<?> c = XposedHelpers.findClassIfExists(cn, cl);
-            if (c == null) return;
-            for (final Method m : c.getDeclaredMethods()) {
-                if (!m.getName().equals(mn)) continue;
-                Class<?>[] pt = m.getParameterTypes();
-                if (pt.length != 2 || pt[1] != boolean.class) continue;
+    private void hookSetEnabled(Class<?> c, String mn) {
+        for (final Method m : c.getDeclaredMethods()) {
+            if (!m.getName().equals(mn)) continue;
+            Class<?>[] pt = m.getParameterTypes();
+            if (pt.length != 2 || pt[1] != boolean.class) continue;
+            try {
                 m.setAccessible(true);
                 XposedBridge.hookMethod(m, new XC_MethodHook() {
                     @Override protected void beforeHookedMethod(MethodHookParam p) { p.args[1] = Boolean.TRUE; }
@@ -190,8 +311,12 @@ public class UnlockEntry implements IXposedHookLoadPackage {
                         if (Boolean.FALSE.equals(p.getResult())) p.setResult(Boolean.TRUE);
                     }
                 });
-                log("hook " + cn + "." + mn + " -> force true");
-            }
-        } catch (Throwable t) { log("fail " + cn + "." + mn + ": " + t); }
+                log("  hook " + mn + "(..,boolean) -> true");
+            } catch (Throwable t) { log("  hook " + mn + " fail: " + t); }
+        }
+    }
+
+    private static boolean isNative(Method m) {
+        return (m.getModifiers() & java.lang.reflect.Modifier.NATIVE) != 0;
     }
 }
