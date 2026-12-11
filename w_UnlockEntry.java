@@ -35,6 +35,8 @@ public class UnlockEntry implements IXposedHookLoadPackage {
     };
 
     private static final Set<String> DONE = new HashSet<String>();
+    private static volatile boolean BUSY = false;
+
     private static final Set<ClassLoader> SEEN =
             java.util.Collections.synchronizedSet(new HashSet<ClassLoader>());
 
@@ -115,6 +117,36 @@ public class UnlockEntry implements IXposedHookLoadPackage {
             log("hook Activity FAIL: " + t);
         }
 
+        // 3.5) 关键：工具盒子每次装 hook 都会把自己的回调对象交出来，
+        //      那个对象的 ClassLoader 就是 LspModuleClassLoader
+        try {
+            XC_MethodHook bridgeCb = new XC_MethodHook() {
+                @Override
+                protected void afterHookedMethod(MethodHookParam p) {
+                    if (BUSY) return;
+                    try {
+                        Object[] args = p.args;
+                        for (int i = 0; i < args.length; i++) {
+                            Object a = args[i];
+                            if (a == null) continue;
+                            if (!(a instanceof XC_MethodHook)) continue;
+                            ClassLoader l = a.getClass().getClassLoader();
+                            if (l == null) continue;
+                            if (l == UnlockEntry.class.getClassLoader()) continue;
+                            if (SEEN.add(l)) log("captured loader from bridge: " + l);
+                            tryAll(l);
+                        }
+                    } catch (Throwable ignored) {}
+                }
+            };
+            XposedBridge.hookAllMethods(XposedBridge.class, "hookMethod", bridgeCb);
+            XposedBridge.hookAllMethods(XposedBridge.class, "hookAllMethods", bridgeCb);
+            XposedBridge.hookAllMethods(XposedBridge.class, "hookAllConstructors", bridgeCb);
+            log("hook XposedBridge.* ok");
+        } catch (Throwable t) {
+            log("hook XposedBridge FAIL: " + t);
+        }
+
         // 4) 每 1 秒重试一次，持续 10 分钟（登录窗要等资源下载完才弹）
         Thread th = new Thread(new Runnable() {
             @Override
@@ -164,6 +196,7 @@ public class UnlockEntry implements IXposedHookLoadPackage {
         String n = c.getName();
         if (DONE.contains(n)) return;
         DONE.add(n);
+        BUSY = true;
         log("class: " + n);
         try {
             if (n.equals("com.toolbox.assistant.auth.CardAuthBridge")) {
@@ -189,6 +222,8 @@ public class UnlockEntry implements IXposedHookLoadPackage {
             }
         } catch (Throwable t) {
             log("onClass " + n + " err: " + t);
+        } finally {
+            BUSY = false;
         }
     }
 
