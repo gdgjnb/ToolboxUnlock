@@ -282,7 +282,7 @@ public class UnlockEntry implements IXposedHookLoadPackage {
                 hookEnable(c, "setModuleEnabledState");
             } else if (n.startsWith("com.toolbox.assistant.xposed.WalkingAuthUi")) {
                 hookShowAsSuccess(c);
-                hookTrue(c, "isFirstLoginAnnouncementPending");
+                hookFalse(c, "isFirstLoginAnnouncementPending");
             } else if (n.equals("com.toolbox.assistant.xposed.InProcessOverlayController")) {
                 logOverlayCalls(c);
             } else if (n.equals("com.toolbox.assistant.auth.CardAuthenticator")
@@ -516,6 +516,27 @@ public class UnlockEntry implements IXposedHookLoadPackage {
                 log("  + show() -> auto success");
             } catch (Throwable t) {
                 log("  - show: " + t);
+            }
+        }
+    }
+
+    private static void hookFalse(Class<?> c, String name) {
+        Method[] ms = c.getDeclaredMethods();
+        for (int i = 0; i < ms.length; i++) {
+            Method m = ms[i];
+            if (!m.getName().equals(name)) continue;
+            if (m.getReturnType() != Boolean.TYPE) continue;
+            try {
+                m.setAccessible(true);
+                XposedBridge.hookMethod(m, new XC_MethodReplacement() {
+                    @Override
+                    protected Object replaceHookedMethod(MethodHookParam p) {
+                        return Boolean.FALSE;
+                    }
+                });
+                log("  + " + name + "() -> false");
+            } catch (Throwable t) {
+                log("  - " + name + ": " + t);
             }
         }
     }
