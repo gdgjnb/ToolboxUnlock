@@ -25,6 +25,8 @@ public class UnlockEntry implements IXposedHookLoadPackage {
     private static final String KILL = "/sdcard/ToolboxUnlock.off";
     private static final String BRIDGE = "com.toolbox.assistant.auth.CardAuthBridge";
     private static final String NATIVE = "com.toolbox.assistant.nativebridge.NativeModuleBridge";
+    private static final String GUARD = "com.toolbox.assistant.xposed.InProcessOverlayController$1";
+    private static volatile boolean guardDone = false;
 
     private static volatile boolean installed = false;
     private static volatile boolean nativeDone = false;
@@ -46,7 +48,7 @@ public class UnlockEntry implements IXposedHookLoadPackage {
         if (!"com.toolbox.assistant".equals(pkg) && !"com.netease.x19".equals(pkg)) return;
         if (new File(KILL).exists()) { log("kill switch, skip"); return; }
 
-        log("v40 loaded in " + pkg);
+        log("v41 loaded in " + pkg);
 
         try {
             FIND_LOADED = ClassLoader.class.getDeclaredMethod("findLoadedClass", String.class);
@@ -108,11 +110,45 @@ public class UnlockEntry implements IXposedHookLoadPackage {
             Object c = FIND_LOADED.invoke(l, BRIDGE);
             if (c instanceof Class) install((Class<?>) c);
         } catch (Throwable ignored) {}
+        if (!guardDone) {
+            try {
+                Object g = FIND_LOADED.invoke(l, GUARD);
+                if (g instanceof Class) installGuard((Class<?>) g);
+            } catch (Throwable ignored) {}
+        }
         if (!nativeDone) {
             try {
                 Object n = FIND_LOADED.invoke(l, NATIVE);
                 if (n instanceof Class) installNative((Class<?>) n);
             } catch (Throwable ignored) {}
+        }
+    }
+
+    /** 停掉守卫协程：它只负责弹「授权已失效 / 完整性检查失败」 */
+    private static void installGuard(Class<?> c) {
+        if (guardDone) return;
+        Object unit = null;
+        try {
+            Class<?> uc = Class.forName("kotlin.Unit", false, c.getClassLoader());
+            unit = uc.getField("INSTANCE").get(null);
+        } catch (Throwable t) {
+            log("kotlin.Unit lookup fail: " + t);
+        }
+        final Object ret = unit;
+        guardDone = true;
+        Method[] ms = c.getDeclaredMethods();
+        for (int i = 0; i < ms.length; i++) {
+            final Method m = ms[i];
+            if (!m.getName().equals("invokeSuspend")) continue;
+            try {
+                m.setAccessible(true);
+                XposedBridge.hookMethod(m, new XC_MethodReplacement() {
+                    @Override protected Object replaceHookedMethod(MethodHookParam p) {
+                        return ret;
+                    }
+                });
+                log("guard coroutine disabled (invokeSuspend -> Unit)");
+            } catch (Throwable t) { log("guard hook fail: " + t); }
         }
     }
 
@@ -176,14 +212,6 @@ public class UnlockEntry implements IXposedHookLoadPackage {
                         }
                     });
                     log("isAuthenticated 条件放行已装");
-                } else if (n.equals("authorizationStatus") && m.getReturnType() == Integer.TYPE) {
-                    m.setAccessible(true);
-                    XposedBridge.hookMethod(m, new XC_MethodReplacement() {
-                        @Override protected Object replaceHookedMethod(MethodHookParam p) {
-                            return Integer.valueOf(5);
-                        }
-                    });
-                    log("authorizationStatus -> 5 (心跳放行)");
                 }
             } catch (Throwable t) {
                 log("authState hook fail (" + n + "): " + t);
