@@ -577,8 +577,8 @@ public class UnlockEntry implements IXposedHookLoadPackage {
                 XposedBridge.hookMethod(m, new XC_MethodReplacement() {
                     @Override
                     protected Object replaceHookedMethod(MethodHookParam p) {
-                        log("  [validate] called -> null (success)");
-                        return null;
+                        log("  [validate] called -> \"\" (success)");
+                        return "";
                     }
                 });
                 log("  + validate(..) -> null");
