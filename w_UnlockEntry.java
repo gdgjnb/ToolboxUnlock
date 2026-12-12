@@ -48,7 +48,7 @@ public class UnlockEntry implements IXposedHookLoadPackage {
         if (!"com.toolbox.assistant".equals(pkg) && !"com.netease.x19".equals(pkg)) return;
         if (new File(KILL).exists()) { log("kill switch, skip"); return; }
 
-        log("v41 loaded in " + pkg);
+        log("v42 loaded in " + pkg);
 
         try {
             FIND_LOADED = ClassLoader.class.getDeclaredMethod("findLoadedClass", String.class);
@@ -159,6 +159,26 @@ public class UnlockEntry implements IXposedHookLoadPackage {
         for (int i = 0; i < ms.length; i++) {
             final Method m = ms[i];
             String n = m.getName();
+            if (n.equals("listModules")) {
+                try {
+                    m.setAccessible(true);
+                    XposedBridge.hookMethod(m, new XC_MethodHook() {
+                        @Override protected void afterHookedMethod(MethodHookParam p) {
+                            Object r = p.getResult();
+                            int len = (r instanceof Object[]) ? ((Object[]) r).length : -1;
+                            log("listModules -> len=" + len);
+                            if (len > 0) {
+                                Object[] arr = (Object[]) r;
+                                for (int k = 0; k < Math.min(arr.length, 8); k++) {
+                                    log("  [module] " + arr[k]);
+                                }
+                            }
+                        }
+                    });
+                    log("listModules observer installed");
+                } catch (Throwable t) { log("listModules hook fail: " + t); }
+                continue;
+            }
             if (!(n.equals("startCore") || n.equals("isCoreReady"))) continue;
             if (m.getReturnType() != Boolean.TYPE) continue;
             try {
