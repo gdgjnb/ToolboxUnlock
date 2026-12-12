@@ -24,8 +24,10 @@ public class UnlockEntry implements IXposedHookLoadPackage {
     private static final String TAG = "ToolboxUnlock";
     private static final String KILL = "/sdcard/ToolboxUnlock.off";
     private static final String BRIDGE = "com.toolbox.assistant.auth.CardAuthBridge";
+    private static final String NATIVE = "com.toolbox.assistant.nativebridge.NativeModuleBridge";
 
     private static volatile boolean installed = false;
+    private static volatile boolean nativeDone = false;
     private static volatile boolean AUTH_IN_PROGRESS = false;
 
     /** 实测捕获的真实成功 JSON，只把 expireTime 改到远期 */
@@ -101,11 +103,38 @@ public class UnlockEntry implements IXposedHookLoadPackage {
     }
 
     private static void probe(ClassLoader l) {
-        if (installed || FIND_LOADED == null) return;
+        if (FIND_LOADED == null) return;
         try {
             Object c = FIND_LOADED.invoke(l, BRIDGE);
             if (c instanceof Class) install((Class<?>) c);
         } catch (Throwable ignored) {}
+        if (!nativeDone) {
+            try {
+                Object n = FIND_LOADED.invoke(l, NATIVE);
+                if (n instanceof Class) installNative((Class<?>) n);
+            } catch (Throwable ignored) {}
+        }
+    }
+
+    private static void installNative(Class<?> c) {
+        if (nativeDone) return;
+        nativeDone = true;
+        Method[] ms = c.getDeclaredMethods();
+        for (int i = 0; i < ms.length; i++) {
+            final Method m = ms[i];
+            String n = m.getName();
+            if (!(n.equals("startCore") || n.equals("isCoreReady"))) continue;
+            if (m.getReturnType() != Boolean.TYPE) continue;
+            try {
+                m.setAccessible(true);
+                XposedBridge.hookMethod(m, new XC_MethodReplacement() {
+                    @Override protected Object replaceHookedMethod(MethodHookParam p) {
+                        return Boolean.TRUE;
+                    }
+                });
+                log("NativeModuleBridge." + n + " -> true");
+            } catch (Throwable t) { log(n + " hook fail: " + t); }
+        }
     }
 
     private static synchronized void install(Class<?> c) {
