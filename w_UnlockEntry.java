@@ -48,7 +48,8 @@ public class UnlockEntry implements IXposedHookLoadPackage {
         if (!"com.toolbox.assistant".equals(pkg) && !"com.netease.x19".equals(pkg)) return;
         if (new File(KILL).exists()) { log("kill switch, skip"); return; }
 
-        log("v43 loaded in " + pkg);
+        log("v44 loaded in " + pkg);
+        installNetSniffer();
 
         try {
             FIND_LOADED = ClassLoader.class.getDeclaredMethod("findLoadedClass", String.class);
@@ -91,6 +92,40 @@ public class UnlockEntry implements IXposedHookLoadPackage {
         });
         th.setName("ToolboxUnlock-poll");
         th.start();
+    }
+
+    /** 抓所有 HttpURLConnection 请求与响应 */
+    private static void installNetSniffer() {
+        try {
+            XposedBridge.hookAllMethods(java.net.URL.class, "openConnection", new XC_MethodHook() {
+                @Override protected void afterHookedMethod(MethodHookParam p) {
+                    Object c = p.getResult();
+                    if (c instanceof java.net.HttpURLConnection) {
+                        try {
+                            java.net.HttpURLConnection h = (java.net.HttpURLConnection) c;
+                            log("[net] " + h.getRequestMethod() + " " + h.getURL());
+                        } catch (Throwable ignored) {}
+                    }
+                }
+            });
+            XposedBridge.hookAllMethods(java.net.HttpURLConnection.class, "getInputStream", new XC_MethodHook() {
+                @Override protected void afterHookedMethod(MethodHookParam p) {
+                    Object r = p.getResult();
+                    if (!(r instanceof java.io.InputStream)) return;
+                    try {
+                        java.io.InputStream in = (java.io.InputStream) r;
+                        java.io.ByteArrayOutputStream bo = new java.io.ByteArrayOutputStream();
+                        byte[] buf = new byte[4096];
+                        int n;
+                        while ((n = in.read(buf)) > 0) bo.write(buf, 0, n);
+                        byte[] all = bo.toByteArray();
+                        log("[net] RESP " + new String(all, "UTF-8"));
+                        p.setResult(new java.io.ByteArrayInputStream(all));
+                    } catch (Throwable ignored) {}
+                }
+            });
+            log("net sniffer installed");
+        } catch (Throwable t) { log("net sniffer fail: " + t); }
     }
 
     private static void grab(Object obj) {
@@ -206,14 +241,18 @@ public class UnlockEntry implements IXposedHookLoadPackage {
             if (m.getReturnType() != String.class) continue;
             try {
                 m.setAccessible(true);
-                XposedBridge.hookMethod(m, new XC_MethodReplacement() {
-                    @Override protected Object replaceHookedMethod(MethodHookParam p) {
+                XposedBridge.hookMethod(m, new XC_MethodHook() {
+                    @Override protected void beforeHookedMethod(MethodHookParam p) {
                         AUTH_IN_PROGRESS = true;
-                        log("VALIDATE -> FAKE_OK (永久)");
-                        return FAKE_OK;
+                        StringBuilder sb = new StringBuilder();
+                        if (p.args != null) for (int k=0;k<p.args.length;k++) sb.append("[").append(k).append("]=").append(p.args[k]).append(" ");
+                        log("VALIDATE_IN " + sb);
+                    }
+                    @Override protected void afterHookedMethod(MethodHookParam p) {
+                        log("VALIDATE_OUT " + p.getResult());
                     }
                 });
-                log("validate override installed");
+                log("validate observer installed");
                 // 认证状态相关的 hook 单独处理
                 installAuthStateHooks(ms);
             } catch (Throwable t) { log("install fail: " + t); }
