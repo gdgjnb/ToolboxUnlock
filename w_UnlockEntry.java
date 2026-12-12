@@ -499,25 +499,12 @@ public class UnlockEntry implements IXposedHookLoadPackage {
                             }
                             log("show() intercepted, callback=" + done);
                             if (done != null) {
-                                final Runnable r = done;
-                                Runnable wrapped = new Runnable() {
-                                    @Override public void run() {
-                                        log("  callback START");
-                                        try {
-                                            r.run();
-                                            log("  callback DONE");
-                                        } catch (Throwable t) {
-                                            log("  callback THREW: " + t);
-                                        }
-                                    }
-                                };
+                                log("  callback START");
                                 try {
-                                    new android.os.Handler(
-                                        android.os.Looper.getMainLooper()).post(wrapped);
-                                    log("  posted success callback to main");
+                                    done.run();
+                                    log("  callback DONE");
                                 } catch (Throwable t) {
-                                    wrapped.run();
-                                    log("  ran callback inline");
+                                    log("  callback THREW: " + t);
                                 }
                             }
                         } catch (Throwable t) {
