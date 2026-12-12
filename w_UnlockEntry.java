@@ -27,6 +27,7 @@ public class UnlockEntry implements IXposedHookLoadPackage {
     private static final String NATIVE = "com.toolbox.assistant.nativebridge.NativeModuleBridge";
     private static final String GUARD = "com.toolbox.assistant.xposed.InProcessOverlayController$1";
     private static volatile boolean guardDone = false;
+    private static volatile boolean okhttpDone = false;
 
     private static volatile boolean installed = false;
     private static volatile boolean nativeDone = false;
@@ -145,6 +146,12 @@ public class UnlockEntry implements IXposedHookLoadPackage {
             Object c = FIND_LOADED.invoke(l, BRIDGE);
             if (c instanceof Class) install((Class<?>) c);
         } catch (Throwable ignored) {}
+        if (!okhttpDone) {
+            try {
+                Object oc = FIND_LOADED.invoke(l, "okhttp3.OkHttpClient");
+                if (oc instanceof Class) installOkHttp((Class<?>) oc, l);
+            } catch (Throwable ignored) {}
+        }
         if (!guardDone) {
             try {
                 Object g = FIND_LOADED.invoke(l, GUARD);
@@ -157,6 +164,58 @@ public class UnlockEntry implements IXposedHookLoadPackage {
                 if (n instanceof Class) installNative((Class<?>) n);
             } catch (Throwable ignored) {}
         }
+    }
+
+    /** 抓 OkHttp 请求与响应 */
+    private static void installOkHttp(Class<?> client, ClassLoader l) {
+        okhttpDone = true;
+        try {
+            for (java.lang.reflect.Method m : client.getDeclaredMethods()) {
+                if (!m.getName().equals("newCall")) continue;
+                m.setAccessible(true);
+                XposedBridge.hookMethod(m, new XC_MethodHook() {
+                    @Override protected void afterHookedMethod(MethodHookParam p) {
+                        Object call = p.getResult();
+                        if (call == null) return;
+                        try {
+                            Object req = call.getClass().getMethod("request").invoke(call);
+                            Object url = req.getClass().getMethod("url").invoke(req);
+                            Object meth = req.getClass().getMethod("method").invoke(req);
+                            log("[okhttp] " + meth + " " + url);
+                            hookResponse(call);
+                        } catch (Throwable ignored) {}
+                    }
+                });
+            }
+            log("okhttp newCall hooked");
+        } catch (Throwable t) { log("okhttp hook fail: " + t); }
+    }
+
+    private static void hookResponse(Object call) {
+        try {
+            for (java.lang.reflect.Method m : call.getClass().getDeclaredMethods()) {
+                String n = m.getName();
+                if (!(n.equals("execute") || n.equals("enqueue"))) continue;
+                m.setAccessible(true);
+                if (n.equals("execute")) {
+                    XposedBridge.hookMethod(m, new XC_MethodHook() {
+                        @Override protected void afterHookedMethod(MethodHookParam p) {
+                            dumpResp(p.getResult());
+                        }
+                    });
+                }
+            }
+        } catch (Throwable ignored) {}
+    }
+
+    private static void dumpResp(Object resp) {
+        if (resp == null) return;
+        try {
+            Object body = resp.getClass().getMethod("body").invoke(resp);
+            if (body == null) { log("[okhttp] RESP body=null"); return; }
+            Object str = body.getClass().getMethod("string").invoke(body);
+            log("[okhttp] RESP " + str);
+        } catch (Throwable t) { log("[okhttp] dump fail " + t); }
     }
 
     /** 停掉守卫协程：它只负责弹「授权已失效 / 完整性检查失败」 */
