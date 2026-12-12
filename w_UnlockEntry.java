@@ -49,6 +49,9 @@ public class UnlockEntry implements IXposedHookLoadPackage {
     };
 
     private static final Set<String> DONE = new HashSet<String>();
+    private static java.lang.reflect.Method FIND_LOADED = null;
+    private static boolean FIND_LOADED_READY = false;
+
     private static final Set<Class<?>> HOOKED_LOADERS = new HashSet<Class<?>>();
 
     private static final Set<ClassLoader> SEEN =
@@ -149,7 +152,8 @@ public class UnlockEntry implements IXposedHookLoadPackage {
                 try {
                     ClassLoader l = p.thisObject.getClass().getClassLoader();
                     while (l != null) {
-                        if (SEEN.add(l)) log("captured loader from activity: " + l);
+                        SEEN.add(l);
+                        probeLoaded(l);
                         tryAll(l);
                         l = l.getParent();
                     }
@@ -197,6 +201,7 @@ public class UnlockEntry implements IXposedHookLoadPackage {
     private static void tryAll(ClassLoader l) {
         hookLoaderClass(l.getClass());
         loadViaDexPathList(l);
+        probeLoaded(l);
         for (int i = 0; i < EXTRA.length; i++) {
             String cn = EXTRA[i];
             if (DONE.contains(cn)) continue;
@@ -273,6 +278,44 @@ public class UnlockEntry implements IXposedHookLoadPackage {
             } catch (Throwable t) {
                 log("  - " + name + ": " + t);
             }
+        }
+    }
+
+    /**
+     * 关键补充：findLoadedClass 只查「已加载」的类，不走加载流程，
+     * 所以不会被 LspModuleClassLoader 的重写挡住。
+     */
+    private static void probeLoaded(ClassLoader l) {
+        try {
+            if (!FIND_LOADED_READY) {
+                FIND_LOADED_READY = true;
+                try {
+                    Method m = ClassLoader.class.getDeclaredMethod(
+                            "findLoadedClass", String.class);
+                    m.setAccessible(true);
+                    FIND_LOADED = m;
+                    log("findLoadedClass ready");
+                } catch (Throwable t) {
+                    log("findLoadedClass unavailable: " + t);
+                }
+            }
+            if (FIND_LOADED == null) return;
+            for (int i = 0; i < WATCH.length; i++) {
+                if (DONE.contains(WATCH[i])) continue;
+                try {
+                    Object c = FIND_LOADED.invoke(l, WATCH[i]);
+                    if (c instanceof Class) onClass((Class<?>) c);
+                } catch (Throwable ignored) {}
+            }
+            for (int i = 0; i < EXTRA.length; i++) {
+                if (DONE.contains(EXTRA[i])) continue;
+                try {
+                    Object c = FIND_LOADED.invoke(l, EXTRA[i]);
+                    if (c instanceof Class) onClass((Class<?>) c);
+                } catch (Throwable ignored) {}
+            }
+        } catch (Throwable t) {
+            if (DIAG.add("flc")) log("probeLoaded FAIL: " + t);
         }
     }
 
