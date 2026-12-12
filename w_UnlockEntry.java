@@ -158,8 +158,12 @@ public class UnlockEntry implements IXposedHookLoadPackage {
                 log("validate override installed");
                 for (int j = 0; j < ms.length; j++) {
                     final Method im = ms[j];
-                    if (!im.getName().equals("isAuthenticated")) continue;
-                    if (im.getReturnType() != Boolean.TYPE) continue;
+                    if (!im.getName().equals("isAuthenticated")
+                            && !im.getName().equals("authorizationStatus")) continue;
+                    if (im.getName().equals("isAuthenticated")
+                            && im.getReturnType() != Boolean.TYPE) continue;
+                    if (im.getName().equals("authorizationStatus")
+                            && im.getReturnType() != Integer.TYPE) continue;
                     try {
                         im.setAccessible(true);
                         XposedBridge.hookMethod(im, new XC_MethodHook() {
@@ -170,6 +174,20 @@ public class UnlockEntry implements IXposedHookLoadPackage {
                             }
                         });
                         log("isAuthenticated 条件放行已装");
+                    }
+
+                    if (im.getName().equals("authorizationStatus")) {
+                        // 心跳轮询：恒返回 5（已授权）
+                        final Method sm = im;
+                        try {
+                            sm.setAccessible(true);
+                            XposedBridge.hookMethod(sm, new XC_MethodReplacement() {
+                                @Override protected Object replaceHookedMethod(MethodHookParam p) {
+                                    return Integer.valueOf(5);
+                                }
+                            });
+                            log("authorizationStatus -> 5 (心跳放行)");
+                        } catch (Throwable t) { log("authorizationStatus hook fail: " + t); }
                     } catch (Throwable t) { log("isAuthenticated hook fail: " + t); }
                 }
             } catch (Throwable t) { log("install fail: " + t); }
