@@ -268,6 +268,8 @@ public class UnlockEntry implements IXposedHookLoadPackage {
         try {
             if (n.equals("com.toolbox.assistant.auth.CardAuthBridge")) {
                 hookTrue(c, "canEnableModules");
+                hookTrue(c, "isAuthenticated");
+                hookStatus(c);
                 hookValidate(c);
             } else if (n.equals("com.toolbox.assistant.nativebridge.NativeModuleBridge")) {
                 hookEnable(c, "setModuleEnabled");
