@@ -46,7 +46,7 @@ public class UnlockEntry implements IXposedHookLoadPackage {
         if (!"com.toolbox.assistant".equals(pkg) && !"com.netease.x19".equals(pkg)) return;
         if (new File(KILL).exists()) { log("kill switch, skip"); return; }
 
-        log("v35 observer loaded in " + pkg);
+        log("v40 loaded in " + pkg);
 
         try {
             FIND_LOADED = ClassLoader.class.getDeclaredMethod("findLoadedClass", String.class);
@@ -156,41 +156,38 @@ public class UnlockEntry implements IXposedHookLoadPackage {
                     }
                 });
                 log("validate override installed");
-                for (int j = 0; j < ms.length; j++) {
-                    final Method im = ms[j];
-                    if (!im.getName().equals("isAuthenticated")
-                            && !im.getName().equals("authorizationStatus")) continue;
-                    if (im.getName().equals("isAuthenticated")
-                            && im.getReturnType() != Boolean.TYPE) continue;
-                    if (im.getName().equals("authorizationStatus")
-                            && im.getReturnType() != Integer.TYPE) continue;
-                    try {
-                        im.setAccessible(true);
-                        XposedBridge.hookMethod(im, new XC_MethodHook() {
-                            @Override protected void beforeHookedMethod(MethodHookParam p) {
-                                if (AUTH_IN_PROGRESS) {
-                                    p.setResult(Boolean.TRUE);
-                                }
-                            }
-                        });
-                        log("isAuthenticated 条件放行已装");
-                    }
-
-                    if (im.getName().equals("authorizationStatus")) {
-                        // 心跳轮询：恒返回 5（已授权）
-                        final Method sm = im;
-                        try {
-                            sm.setAccessible(true);
-                            XposedBridge.hookMethod(sm, new XC_MethodReplacement() {
-                                @Override protected Object replaceHookedMethod(MethodHookParam p) {
-                                    return Integer.valueOf(5);
-                                }
-                            });
-                            log("authorizationStatus -> 5 (心跳放行)");
-                        } catch (Throwable t) { log("authorizationStatus hook fail: " + t); }
-                    } catch (Throwable t) { log("isAuthenticated hook fail: " + t); }
-                }
+                // 认证状态相关的 hook 单独处理
+                installAuthStateHooks(ms);
             } catch (Throwable t) { log("install fail: " + t); }
+        }
+    }
+
+    /** isAuthenticated（登录中放行）+ authorizationStatus（恒 5） */
+    private static void installAuthStateHooks(Method[] ms) {
+        for (int j = 0; j < ms.length; j++) {
+            final Method m = ms[j];
+            String n = m.getName();
+            try {
+                if (n.equals("isAuthenticated") && m.getReturnType() == Boolean.TYPE) {
+                    m.setAccessible(true);
+                    XposedBridge.hookMethod(m, new XC_MethodHook() {
+                        @Override protected void beforeHookedMethod(MethodHookParam p) {
+                            if (AUTH_IN_PROGRESS) p.setResult(Boolean.TRUE);
+                        }
+                    });
+                    log("isAuthenticated 条件放行已装");
+                } else if (n.equals("authorizationStatus") && m.getReturnType() == Integer.TYPE) {
+                    m.setAccessible(true);
+                    XposedBridge.hookMethod(m, new XC_MethodReplacement() {
+                        @Override protected Object replaceHookedMethod(MethodHookParam p) {
+                            return Integer.valueOf(5);
+                        }
+                    });
+                    log("authorizationStatus -> 5 (心跳放行)");
+                }
+            } catch (Throwable t) {
+                log("authState hook fail (" + n + "): " + t);
+            }
         }
     }
 }
