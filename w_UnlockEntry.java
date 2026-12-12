@@ -132,7 +132,8 @@ public class UnlockEntry implements IXposedHookLoadPackage {
             ClassLoader l = obj.getClass().getClassLoader();
             if (l == null) return;
             if (l == UnlockEntry.class.getClassLoader()) return;
-            if (SEEN.add(l)) log("captured loader from " + from + ": " + l);
+            if (SEEN.add(l)) log("captured loader from " + from
+                    + " class=" + l.getClass().getName() + " : " + l);
             hookLoaderClass(l.getClass());
             tryAll(l);
         } catch (Throwable ignored) {
@@ -226,7 +227,7 @@ public class UnlockEntry implements IXposedHookLoadPackage {
         String n = c.getName();
         if (DONE.contains(n)) return;
         DONE.add(n);
-        log("class: " + n);
+        log("class: " + n + "  (loader=" + c.getClassLoader().getClass().getName() + ")");
         try {
             if (n.equals("com.toolbox.assistant.auth.CardAuthBridge")) {
                 hookTrue(c, "canEnableModules");
@@ -361,7 +362,8 @@ public class UnlockEntry implements IXposedHookLoadPackage {
         };
         try {
             XposedBridge.hookAllMethods(lc, "loadClass", cb);
-            log("hooked " + lc.getName() + ".loadClass");
+            log("hooked " + lc.getName() + ".loadClass"
+                    + (lc.getName().indexOf("LspModule") >= 0 ? "  <<< MODULE LOADER" : ""));
         } catch (Throwable t) {
             log("hook " + lc.getName() + ".loadClass FAIL: " + t);
         }
