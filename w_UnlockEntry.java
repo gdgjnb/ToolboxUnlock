@@ -37,11 +37,13 @@ public class UnlockEntry implements IXposedHookLoadPackage {
             "com.toolbox.assistant.nativebridge.NativeModuleBridge",
             "com.toolbox.assistant.xposed.WalkingAuthUi",
             "com.toolbox.assistant.ui.module.ModulesCall",
+            "com.toolbox.assistant.InitEntry",
             "com.toolbox.assistant.xposed.WalkingAuthUi$AuthWindowController",
             "com.toolbox.assistant.auth.WalkingAuthViewModel"
     };
 
     private static final String[] EXTRA = new String[]{
+            "com.toolbox.assistant.InitEntry",
             "com.toolbox.assistant.xposed.WalkingAuthUi$AuthWindowController",
             "com.toolbox.assistant.xposed.WalkingAuthUi$AuthWindow",
             "com.toolbox.assistant.xposed.InProcessOverlayController",
@@ -280,6 +282,8 @@ public class UnlockEntry implements IXposedHookLoadPackage {
                 hookEnable(c, "setModuleEnabled");
             } else if (n.equals("com.toolbox.assistant.auth.AuthRepository")) {
                 hookLogin(c);
+            } else if (n.equals("com.toolbox.assistant.InitEntry")) {
+                hookIntegrity(c);
             }
         } catch (Throwable t) {
             log("onClass " + n + " err: " + t);
@@ -585,6 +589,31 @@ public class UnlockEntry implements IXposedHookLoadPackage {
           + "\"appName\":\"\",\"appVersion\":\"\"}";
 
     /** 登录进行中才放行 isAuthenticated / authorizationStatus */
+    /** 拦截名字里带 integrity / verify / check / tamper / signature 的布尔方法，一律放行 */
+    private static void hookIntegrity(Class<?> c) {
+        Method[] ms = c.getDeclaredMethods();
+        int n = 0;
+        for (int i = 0; i < ms.length; i++) {
+            final Method m = ms[i];
+            if (m.getReturnType() != Boolean.TYPE) continue;
+            String low = m.getName().toLowerCase();
+            if (!(low.contains("integrity") || low.contains("verify")
+                    || low.contains("check") || low.contains("tamper")
+                    || low.contains("signature") || low.contains("debug"))) continue;
+            try {
+                m.setAccessible(true);
+                XposedBridge.hookMethod(m, new XC_MethodReplacement() {
+                    @Override protected Object replaceHookedMethod(MethodHookParam p) {
+                        log("  [integrity] " + m.getName() + "() -> true");
+                        return Boolean.TRUE;
+                    }
+                });
+                n++;
+            } catch (Throwable t) { log("  - " + m.getName() + ": " + t); }
+        }
+        log("  integrity hooks: " + n + " / " + ms.length);
+    }
+
     private static void hookAuthStateConditional(Class<?> c) {
         Method[] ms = c.getDeclaredMethods();
         for (int i = 0; i < ms.length; i++) {
