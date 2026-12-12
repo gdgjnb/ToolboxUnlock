@@ -72,6 +72,7 @@ public class UnlockEntry implements IXposedHookLoadPackage {
         hookLoadClass();
         hookViewConstructors();
         hookActivity();
+        hookHandlers();
         startPoller();
     }
 
@@ -138,6 +139,7 @@ public class UnlockEntry implements IXposedHookLoadPackage {
             if (SEEN.add(l)) log("captured loader from " + from
                     + " class=" + l.getClass().getName() + " : " + l);
             hookLoaderClass(l.getClass());
+            probeLoaded(l);
             tryAll(l);
         } catch (Throwable ignored) {
         }
@@ -166,6 +168,36 @@ public class UnlockEntry implements IXposedHookLoadPackage {
             log("hook Activity.onCreate ok");
         } catch (Throwable t) {
             log("hook Activity FAIL: " + t);
+        }
+    }
+
+    // ------------------------------------------------ 3.5) Handler 捕获点
+
+    private void hookHandlers() {
+        XC_MethodHook cb = new XC_MethodHook() {
+            @Override
+            protected void afterHookedMethod(MethodHookParam p) {
+                if (p.args == null || p.args.length == 0) return;
+                captureFrom(p.args[0], "handler");
+            }
+        };
+        try {
+            XposedBridge.hookAllMethods(android.os.Handler.class, "post", cb);
+            log("hook Handler.post ok");
+        } catch (Throwable t) {
+            log("hook Handler.post FAIL: " + t);
+        }
+        try {
+            XposedBridge.hookAllMethods(android.os.Handler.class, "postDelayed", cb);
+            log("hook Handler.postDelayed ok");
+        } catch (Throwable t) {
+            log("hook Handler.postDelayed FAIL: " + t);
+        }
+        try {
+            XposedBridge.hookAllMethods(android.view.View.class, "post", cb);
+            log("hook View.post ok");
+        } catch (Throwable t) {
+            log("hook View.post FAIL: " + t);
         }
     }
 
