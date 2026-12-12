@@ -48,6 +48,9 @@ public class UnlockEntry implements IXposedHookLoadPackage {
             "com.toolbox.assistant.auth.WalkingAuthViewModel"
     };
 
+    /** 只有登录过程中才把 isAuthenticated / authorizationStatus 放行，避免启动阶段卡死 UI */
+    private static volatile boolean AUTH_IN_PROGRESS = false;
+
     private static final Set<String> DONE = new HashSet<String>();
     private static java.lang.reflect.Method FIND_LOADED = null;
     private static boolean FIND_LOADED_READY = false;
@@ -270,8 +273,7 @@ public class UnlockEntry implements IXposedHookLoadPackage {
                 hookTrue(c, "canEnableModules");
                 hookTrue(c, "initializeRuntime");
                 hookValidate(c);
-                watchBool(c, "isAuthenticated");
-                watchInt(c, "authorizationStatus");
+                hookAuthStateConditional(c);
             } else if (n.equals("com.toolbox.assistant.nativebridge.NativeModuleBridge")) {
                 hookEnable(c, "setModuleEnabled");
             } else if (n.equals("com.toolbox.assistant.auth.AuthRepository")) {
@@ -580,6 +582,51 @@ public class UnlockEntry implements IXposedHookLoadPackage {
           + "\"expireTime\":\"2099-12-31 23:59:59\",\"errorCode\":\"\","
           + "\"appName\":\"\",\"appVersion\":\"\"}";
 
+    /** 登录进行中才放行 isAuthenticated / authorizationStatus */
+    private static void hookAuthStateConditional(Class<?> c) {
+        Method[] ms = c.getDeclaredMethods();
+        for (int i = 0; i < ms.length; i++) {
+            final Method m = ms[i];
+            final String mn = m.getName();
+            final Class<?> rt = m.getReturnType();
+            if (mn.equals("isAuthenticated") && rt == Boolean.TYPE) {
+                try {
+                    m.setAccessible(true);
+                    XposedBridge.hookMethod(m, new XC_MethodHook() {
+                        @Override protected void beforeHookedMethod(MethodHookParam p) {
+                            Object orig = null;
+                            try { orig = XposedBridge.invokeOriginalMethod(m, p.thisObject, p.args); }
+                            catch (Throwable ignored) {}
+                            log("  [watch] isAuthenticated() 原值 = " + orig);
+                            if (AUTH_IN_PROGRESS) {
+                                p.setResult(Boolean.TRUE);
+                                log("  [watch] isAuthenticated() -> true (登录中)");
+                            }
+                        }
+                    });
+                    log("  ~ isAuthenticated 条件放行已装");
+                } catch (Throwable t) { log("  - isAuthenticated: " + t); }
+            } else if (mn.equals("authorizationStatus") && rt == Integer.TYPE) {
+                try {
+                    m.setAccessible(true);
+                    XposedBridge.hookMethod(m, new XC_MethodHook() {
+                        @Override protected void beforeHookedMethod(MethodHookParam p) {
+                            Object orig = null;
+                            try { orig = XposedBridge.invokeOriginalMethod(m, p.thisObject, p.args); }
+                            catch (Throwable ignored) {}
+                            log("  [watch] authorizationStatus() 原值 = " + orig);
+                            if (AUTH_IN_PROGRESS) {
+                                p.setResult(Integer.valueOf(5));
+                                log("  [watch] authorizationStatus() -> 5 (登录中)");
+                            }
+                        }
+                    });
+                    log("  ~ authorizationStatus 条件放行已装");
+                } catch (Throwable t) { log("  - authorizationStatus: " + t); }
+            }
+        }
+    }
+
     private static void watchBool(Class<?> c, String name) {
         Method[] ms = c.getDeclaredMethods();
         for (int i = 0; i < ms.length; i++) {
@@ -625,7 +672,8 @@ public class UnlockEntry implements IXposedHookLoadPackage {
                 XposedBridge.hookMethod(m, new XC_MethodReplacement() {
                     @Override
                     protected Object replaceHookedMethod(MethodHookParam p) {
-                        log("  [validate] -> FAKE_OK");
+                        AUTH_IN_PROGRESS = true;
+                        log("  [validate] -> FAKE_OK (AUTH_IN_PROGRESS=true)");
                         return FAKE_OK;
                     }
                 });
