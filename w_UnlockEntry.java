@@ -7,6 +7,7 @@ import java.util.Set;
 
 import de.robv.android.xposed.IXposedHookLoadPackage;
 import de.robv.android.xposed.XC_MethodHook;
+import de.robv.android.xposed.XC_MethodReplacement;
 import de.robv.android.xposed.XposedBridge;
 import de.robv.android.xposed.XposedHelpers;
 import de.robv.android.xposed.callbacks.XC_LoadPackage;
@@ -25,6 +26,13 @@ public class UnlockEntry implements IXposedHookLoadPackage {
     private static final String BRIDGE = "com.toolbox.assistant.auth.CardAuthBridge";
 
     private static volatile boolean installed = false;
+    private static volatile boolean AUTH_IN_PROGRESS = false;
+
+    /** 实测捕获的真实成功 JSON，只把 expireTime 改到远期 */
+    private static final String FAKE_OK =
+            "{\"success\":true,\"cardId\":\"645\",\"message\":\"[LMH]Logged\","
+          + "\"expireTime\":\"2099-12-31 23:59:59\",\"errorCode\":\"OK\","
+          + "\"appName\":\"CS\",\"appVersion\":\"1.0.0\"}";
     private static Method FIND_LOADED;
     private static final Set<ClassLoader> SEEN = new HashSet<ClassLoader>();
 
@@ -111,22 +119,30 @@ public class UnlockEntry implements IXposedHookLoadPackage {
             if (m.getReturnType() != String.class) continue;
             try {
                 m.setAccessible(true);
-                XposedBridge.hookMethod(m, new XC_MethodHook() {
-                    @Override protected void beforeHookedMethod(MethodHookParam p) {
-                        StringBuilder sb = new StringBuilder();
-                        if (p.args != null) {
-                            for (int k = 0; k < p.args.length; k++) {
-                                sb.append("[").append(k).append("]=")
-                                  .append(p.args[k]).append("  ");
-                            }
-                        }
-                        log("VALIDATE_IN  " + sb);
-                    }
-                    @Override protected void afterHookedMethod(MethodHookParam p) {
-                        log("VALIDATE_OUT " + p.getResult());
+                XposedBridge.hookMethod(m, new XC_MethodReplacement() {
+                    @Override protected Object replaceHookedMethod(MethodHookParam p) {
+                        AUTH_IN_PROGRESS = true;
+                        log("VALIDATE -> FAKE_OK (永久)");
+                        return FAKE_OK;
                     }
                 });
-                log("observer installed on validate");
+                log("validate override installed");
+                for (int j = 0; j < ms.length; j++) {
+                    final Method im = ms[j];
+                    if (!im.getName().equals("isAuthenticated")) continue;
+                    if (im.getReturnType() != Boolean.TYPE) continue;
+                    try {
+                        im.setAccessible(true);
+                        XposedBridge.hookMethod(im, new XC_MethodHook() {
+                            @Override protected void beforeHookedMethod(MethodHookParam p) {
+                                if (AUTH_IN_PROGRESS) {
+                                    p.setResult(Boolean.TRUE);
+                                }
+                            }
+                        });
+                        log("isAuthenticated 条件放行已装");
+                    } catch (Throwable t) { log("isAuthenticated hook fail: " + t); }
+                }
             } catch (Throwable t) { log("install fail: " + t); }
         }
     }
