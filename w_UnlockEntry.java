@@ -269,7 +269,8 @@ public class UnlockEntry implements IXposedHookLoadPackage {
             if (n.equals("com.toolbox.assistant.auth.CardAuthBridge")) {
                 hookTrue(c, "canEnableModules");
                 hookTrue(c, "isAuthenticated");
-                hookStatus(c);
+                // authorizationStatus 保留原值：强制返回 5 会让工具箱以为"已授权但无 token"
+                // 从而跳过整个 UI 初始化流程
             } else if (n.equals("com.toolbox.assistant.nativebridge.DirectNativeModuleGateway")) {
                 hookTrue(c, "hasAuthorization");
                 hookTrue(c, "requestModuleEnablePermission");
