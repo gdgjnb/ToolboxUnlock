@@ -565,7 +565,10 @@ public class UnlockEntry implements IXposedHookLoadPackage {
         }
     }
 
-    /** validate(卡密, 设备ID, ...) 返回 String：非空即错误信息，返回 null 视为成功 */
+    /**
+     * 卧底模式：不改行为，只记录 validate 的入参与返回值，
+     * 用于反推它的 JSON 结构（成功/失败各长什么样）。
+     */
     private static void hookValidate(Class<?> c) {
         Method[] ms = c.getDeclaredMethods();
         for (int i = 0; i < ms.length; i++) {
@@ -574,14 +577,21 @@ public class UnlockEntry implements IXposedHookLoadPackage {
             if (m.getReturnType() != String.class) continue;
             try {
                 m.setAccessible(true);
-                XposedBridge.hookMethod(m, new XC_MethodReplacement() {
-                    @Override
-                    protected Object replaceHookedMethod(MethodHookParam p) {
-                        log("  [validate] called -> \"\" (success)");
-                        return "";
+                XposedBridge.hookMethod(m, new XC_MethodHook() {
+                    @Override protected void beforeHookedMethod(MethodHookParam p) {
+                        StringBuilder sb = new StringBuilder();
+                        if (p.args != null) {
+                            for (int k = 0; k < p.args.length; k++) {
+                                sb.append("[").append(k).append("]=").append(p.args[k]).append("  ");
+                            }
+                        }
+                        log("  [validate] IN: " + sb);
+                    }
+                    @Override protected void afterHookedMethod(MethodHookParam p) {
+                        log("  [validate] OUT: " + p.getResult());
                     }
                 });
-                log("  + validate(..) -> null");
+                log("  + validate watch installed");
             } catch (Throwable t) {
                 log("  - validate: " + t);
             }
