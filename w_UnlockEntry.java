@@ -48,7 +48,7 @@ public class UnlockEntry implements IXposedHookLoadPackage {
         if (!"com.toolbox.assistant".equals(pkg) && !"com.netease.x19".equals(pkg)) return;
         if (new File(KILL).exists()) { log("kill switch, skip"); return; }
 
-        log("v42 loaded in " + pkg);
+        log("v43 loaded in " + pkg);
 
         try {
             FIND_LOADED = ClassLoader.class.getDeclaredMethod("findLoadedClass", String.class);
@@ -183,12 +183,14 @@ public class UnlockEntry implements IXposedHookLoadPackage {
             if (m.getReturnType() != Boolean.TYPE) continue;
             try {
                 m.setAccessible(true);
-                XposedBridge.hookMethod(m, new XC_MethodReplacement() {
-                    @Override protected Object replaceHookedMethod(MethodHookParam p) {
-                        return Boolean.TRUE;
+                XposedBridge.hookMethod(m, new XC_MethodHook() {
+                    @Override protected void afterHookedMethod(MethodHookParam p) {
+                        Object real = p.getResult();
+                        log("NativeModuleBridge." + n + " 原生返回=" + real);
+                        if (!Boolean.TRUE.equals(real)) p.setResult(Boolean.TRUE);
                     }
                 });
-                log("NativeModuleBridge." + n + " -> true");
+                log("NativeModuleBridge." + n + " passthrough installed");
             } catch (Throwable t) { log(n + " hook fail: " + t); }
         }
     }
