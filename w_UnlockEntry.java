@@ -268,9 +268,10 @@ public class UnlockEntry implements IXposedHookLoadPackage {
         try {
             if (n.equals("com.toolbox.assistant.auth.CardAuthBridge")) {
                 hookTrue(c, "canEnableModules");
-                hookTrue(c, "isAuthenticated");
-                hookStatus(c);
+                hookTrue(c, "initializeRuntime");
                 hookValidate(c);
+                watchBool(c, "isAuthenticated");
+                watchInt(c, "authorizationStatus");
             } else if (n.equals("com.toolbox.assistant.nativebridge.NativeModuleBridge")) {
                 hookEnable(c, "setModuleEnabled");
             } else if (n.equals("com.toolbox.assistant.auth.AuthRepository")) {
@@ -578,6 +579,40 @@ public class UnlockEntry implements IXposedHookLoadPackage {
             "{\"success\":true,\"cardId\":\"1\",\"message\":\"\","
           + "\"expireTime\":\"2099-12-31 23:59:59\",\"errorCode\":\"\","
           + "\"appName\":\"\",\"appVersion\":\"\"}";
+
+    private static void watchBool(Class<?> c, String name) {
+        Method[] ms = c.getDeclaredMethods();
+        for (int i = 0; i < ms.length; i++) {
+            Method m = ms[i];
+            if (!m.getName().equals(name) || m.getReturnType() != Boolean.TYPE) continue;
+            try {
+                m.setAccessible(true);
+                XposedBridge.hookMethod(m, new XC_MethodHook() {
+                    @Override protected void afterHookedMethod(MethodHookParam p) {
+                        log("  [watch] " + name + "() = " + p.getResult());
+                    }
+                });
+                log("  ~ watch " + name);
+            } catch (Throwable t) { log("  - watch " + name + ": " + t); }
+        }
+    }
+
+    private static void watchInt(Class<?> c, String name) {
+        Method[] ms = c.getDeclaredMethods();
+        for (int i = 0; i < ms.length; i++) {
+            Method m = ms[i];
+            if (!m.getName().equals(name) || m.getReturnType() != Integer.TYPE) continue;
+            try {
+                m.setAccessible(true);
+                XposedBridge.hookMethod(m, new XC_MethodHook() {
+                    @Override protected void afterHookedMethod(MethodHookParam p) {
+                        log("  [watch] " + name + "() = " + p.getResult());
+                    }
+                });
+                log("  ~ watch " + name);
+            } catch (Throwable t) { log("  - watch " + name + ": " + t); }
+        }
+    }
 
     private static void hookValidate(Class<?> c) {
         Method[] ms = c.getDeclaredMethods();
