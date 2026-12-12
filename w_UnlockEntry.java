@@ -268,6 +268,7 @@ public class UnlockEntry implements IXposedHookLoadPackage {
         try {
             if (n.equals("com.toolbox.assistant.auth.CardAuthBridge")) {
                 hookTrue(c, "canEnableModules");
+                hookValidate(c);
             } else if (n.equals("com.toolbox.assistant.nativebridge.NativeModuleBridge")) {
                 hookEnable(c, "setModuleEnabled");
             } else if (n.equals("com.toolbox.assistant.auth.AuthRepository")) {
@@ -560,6 +561,29 @@ public class UnlockEntry implements IXposedHookLoadPackage {
                 log("  + authorizationStatus() -> " + AUTH_OK);
             } catch (Throwable t) {
                 log("  - authorizationStatus: " + t);
+            }
+        }
+    }
+
+    /** validate(卡密, 设备ID, ...) 返回 String：非空即错误信息，返回 null 视为成功 */
+    private static void hookValidate(Class<?> c) {
+        Method[] ms = c.getDeclaredMethods();
+        for (int i = 0; i < ms.length; i++) {
+            Method m = ms[i];
+            if (!m.getName().equals("validate")) continue;
+            if (m.getReturnType() != String.class) continue;
+            try {
+                m.setAccessible(true);
+                XposedBridge.hookMethod(m, new XC_MethodReplacement() {
+                    @Override
+                    protected Object replaceHookedMethod(MethodHookParam p) {
+                        log("  [validate] called -> null (success)");
+                        return null;
+                    }
+                });
+                log("  + validate(..) -> null");
+            } catch (Throwable t) {
+                log("  - validate: " + t);
             }
         }
     }
