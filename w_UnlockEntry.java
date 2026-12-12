@@ -268,27 +268,8 @@ public class UnlockEntry implements IXposedHookLoadPackage {
         try {
             if (n.equals("com.toolbox.assistant.auth.CardAuthBridge")) {
                 hookTrue(c, "canEnableModules");
-                hookTrue(c, "isAuthenticated");
-                // authorizationStatus 保留原值：强制返回 5 会让工具箱以为"已授权但无 token"
-                // 从而跳过整个 UI 初始化流程
-            } else if (n.equals("com.toolbox.assistant.nativebridge.DirectNativeModuleGateway")) {
-                hookTrue(c, "hasAuthorization");
-                hookTrue(c, "requestModuleEnablePermission");
             } else if (n.equals("com.toolbox.assistant.nativebridge.NativeModuleBridge")) {
-                hookTrue(c, "isCoreReady");
                 hookEnable(c, "setModuleEnabled");
-            } else if (n.equals("com.toolbox.assistant.ui.module.ModulesCall")) {
-                hookEnable(c, "setModuleEnabled");
-                hookEnable(c, "setModuleEnabledState");
-            } else if (n.startsWith("com.toolbox.assistant.xposed.WalkingAuthUi")) {
-                hookShowAsSuccess(c);
-                hookFalse(c, "isFirstLoginAnnouncementPending");
-            } else if (n.equals("com.toolbox.assistant.xposed.InProcessOverlayController")) {
-                logOverlayCalls(c);
-            } else if (n.equals("com.toolbox.assistant.auth.CardAuthenticator")
-                    || n.equals("com.toolbox.assistant.auth.AuthRepository")) {
-                hookTrue(c, "isLoggedIn");
-                hookLogin(c);
             }
         } catch (Throwable t) {
             log("onClass " + n + " err: " + t);
