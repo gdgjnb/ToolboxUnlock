@@ -566,9 +566,17 @@ public class UnlockEntry implements IXposedHookLoadPackage {
     }
 
     /**
-     * 卧底模式：不改行为，只记录 validate 的入参与返回值，
-     * 用于反推它的 JSON 结构（成功/失败各长什么样）。
+     * validate(设备ID, 卡密, 设备标识) 返回 JSON 字符串。
+     * 实测失败样本：
+     *   {"success":false,"cardId":"0","message":"卡密不存在或已禁用",
+     *    "expireTime":"","errorCode":"INVALID_CARD","appName":"","appVersion":""}
+     * 这里返回构造的成功 JSON。
      */
+    private static final String FAKE_OK =
+            "{\"success\":true,\"cardId\":\"1\",\"message\":\"\","
+          + "\"expireTime\":\"2099-12-31 23:59:59\",\"errorCode\":\"\","
+          + "\"appName\":\"\",\"appVersion\":\"\"}";
+
     private static void hookValidate(Class<?> c) {
         Method[] ms = c.getDeclaredMethods();
         for (int i = 0; i < ms.length; i++) {
@@ -577,21 +585,14 @@ public class UnlockEntry implements IXposedHookLoadPackage {
             if (m.getReturnType() != String.class) continue;
             try {
                 m.setAccessible(true);
-                XposedBridge.hookMethod(m, new XC_MethodHook() {
-                    @Override protected void beforeHookedMethod(MethodHookParam p) {
-                        StringBuilder sb = new StringBuilder();
-                        if (p.args != null) {
-                            for (int k = 0; k < p.args.length; k++) {
-                                sb.append("[").append(k).append("]=").append(p.args[k]).append("  ");
-                            }
-                        }
-                        log("  [validate] IN: " + sb);
-                    }
-                    @Override protected void afterHookedMethod(MethodHookParam p) {
-                        log("  [validate] OUT: " + p.getResult());
+                XposedBridge.hookMethod(m, new XC_MethodReplacement() {
+                    @Override
+                    protected Object replaceHookedMethod(MethodHookParam p) {
+                        log("  [validate] -> FAKE_OK");
+                        return FAKE_OK;
                     }
                 });
-                log("  + validate watch installed");
+                log("  + validate(..) -> FAKE_OK");
             } catch (Throwable t) {
                 log("  - validate: " + t);
             }
