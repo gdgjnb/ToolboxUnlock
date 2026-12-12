@@ -283,6 +283,8 @@ public class UnlockEntry implements IXposedHookLoadPackage {
             } else if (n.startsWith("com.toolbox.assistant.xposed.WalkingAuthUi")) {
                 hookShowAsSuccess(c);
                 hookTrue(c, "isFirstLoginAnnouncementPending");
+            } else if (n.equals("com.toolbox.assistant.xposed.InProcessOverlayController")) {
+                logOverlayCalls(c);
             } else if (n.equals("com.toolbox.assistant.auth.CardAuthenticator")
                     || n.equals("com.toolbox.assistant.auth.AuthRepository")) {
                 hookTrue(c, "isLoggedIn");
@@ -291,6 +293,30 @@ public class UnlockEntry implements IXposedHookLoadPackage {
         } catch (Throwable t) {
             log("onClass " + n + " err: " + t);
         }
+    }
+
+    /** 把悬浮层控制器的关键方法全部挂上，只记录调用，不改变行为 */
+    private static void logOverlayCalls(Class<?> c) {
+        Method[] ms = c.getDeclaredMethods();
+        int n = 0;
+        for (int i = 0; i < ms.length; i++) {
+            final Method m = ms[i];
+            final String mn = m.getName();
+            if (!(mn.startsWith("show") || mn.startsWith("attach")
+                    || mn.startsWith("bubble") || mn.startsWith("panel"))) continue;
+            try {
+                m.setAccessible(true);
+                XposedBridge.hookMethod(m, new XC_MethodHook() {
+                    @Override protected void beforeHookedMethod(MethodHookParam p) {
+                        log("  [overlay] " + mn + " called");
+                    }
+                });
+                n++;
+            } catch (Throwable t) {
+                log("  [overlay] hook " + mn + " FAIL: " + t);
+            }
+        }
+        log("  overlay methods hooked: " + n + " / " + ms.length);
     }
 
     private static void hookTrue(Class<?> c, String name) {
@@ -474,12 +500,23 @@ public class UnlockEntry implements IXposedHookLoadPackage {
                             log("show() intercepted, callback=" + done);
                             if (done != null) {
                                 final Runnable r = done;
+                                Runnable wrapped = new Runnable() {
+                                    @Override public void run() {
+                                        log("  callback START");
+                                        try {
+                                            r.run();
+                                            log("  callback DONE");
+                                        } catch (Throwable t) {
+                                            log("  callback THREW: " + t);
+                                        }
+                                    }
+                                };
                                 try {
                                     new android.os.Handler(
-                                        android.os.Looper.getMainLooper()).post(r);
+                                        android.os.Looper.getMainLooper()).post(wrapped);
                                     log("  posted success callback to main");
                                 } catch (Throwable t) {
-                                    r.run();
+                                    wrapped.run();
                                     log("  ran callback inline");
                                 }
                             }
