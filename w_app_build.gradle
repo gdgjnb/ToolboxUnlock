@@ -8,8 +8,8 @@ android {
         applicationId "com.tb.unlock"
         minSdk 26
         targetSdk 34
-        versionCode 52
-        versionName "52.0"
+        versionCode 53
+        versionName "53.0"
     }
 
     buildTypes {
