@@ -11,16 +11,13 @@ import de.robv.android.xposed.XC_MethodReplacement;
 import de.robv.android.xposed.XposedBridge;
 import de.robv.android.xposed.callbacks.XC_LoadPackage;
 
-/** v53: 只把 validate 换成伪造成功 JSON，不做其它任何 hook */
+/** v54: validate 返回完整结构的伪造 payload */
 public class UnlockEntry implements IXposedHookLoadPackage {
 
     private static final String TAG = "ToolboxUnlock";
     private static final String KILL = "/sdcard/ToolboxUnlock.off";
     private static final String BRIDGE = "com.toolbox.assistant.auth.CardAuthBridge";
-    private static final String FAKE_OK =
-            "{\"success\":true,\"cardId\":\"645\",\"message\":\"[LMH]Logined\","
-          + "\"expireTime\":\"2099-12-31 23:59:59\",\"errorCode\":\"OK\","
-          + "\"appName\":\"CS\",\"appVersion\":\"1.0.0\"}";
+    private static final String FAKE_OK = "{\"version\":2,\"kid\":\"78356d51d46c4102\",\"product\":\"walking\",\"appid\":\"APP_1791349327908\",\"device\":\"aab708d5959fd10c\",\"nonce\":\"a9fea71dd03268d10b805db90bd50baefca0dbb7dcd99beb34c4ee735863\",\"issued_at\":1797073910,\"expires_at\":4102444800,\"session_id\":\"2b2f64f342b4b263dca0cf8742fd606b\",\"success\":true,\"message\":\"[LMH]Logined\",\"error_code\":\"OK\",\"card_id\":645,\"card_expire_time\":\"2099-12-31 23:59:59\",\"app_info\":{\"name\":\"CS\",\"version\":\"1.0.0\"},\"duration_type\":\"months\",\"duration_value\":1}";
 
     private static volatile boolean done = false;
     private static Method FIND_LOADED;
@@ -33,7 +30,7 @@ public class UnlockEntry implements IXposedHookLoadPackage {
         String pkg = lp.packageName;
         if (!"com.netease.x19".equals(pkg) && !"com.toolbox.assistant".equals(pkg)) return;
         if (new File(KILL).exists()) { log("kill switch"); return; }
-        log("v53 loaded in " + pkg);
+        log("v54 loaded in " + pkg);
         try {
             FIND_LOADED = ClassLoader.class.getDeclaredMethod("findLoadedClass", String.class);
             FIND_LOADED.setAccessible(true);
@@ -74,7 +71,7 @@ public class UnlockEntry implements IXposedHookLoadPackage {
                 m.setAccessible(true);
                 XposedBridge.hookMethod(m, new XC_MethodReplacement() {
                     @Override protected Object replaceHookedMethod(MethodHookParam p) {
-                        log("validate -> FAKE_OK");
+                        log("validate -> FULL_FAKE");
                         return FAKE_OK;
                     }
                 });
